@@ -154,7 +154,9 @@ def test_invalid_trade_rejected(client, monkeypatch):
 def test_selected_trade_sent_to_gemini_and_saved(client, monkeypatch):
     fake = use_gemini(monkeypatch, json.dumps(
         {"trade": "Plumber", "experience_years": 3, "skills": ["Pipe fitting"]}))
-    r = client.post("/api/profile/discover", json={**BODY, "selected_trade": "Plumber"})
+    r = client.post("/api/profile/discover", json={
+        **BODY, "selected_trade": "Plumber", "transcript": "I fit pipes."
+    })
     assert r.status_code == 200
     assert "declared their trade as: Plumber" in fake.models.calls[0]["contents"]
     assert client.get(f"/api/workers/{r.json()['worker_id']}").json()["trade"] == "Plumber"
@@ -162,8 +164,10 @@ def test_selected_trade_sent_to_gemini_and_saved(client, monkeypatch):
 
 def test_trade_mismatch_is_reported_not_hidden(client, monkeypatch):
     use_gemini(monkeypatch, json.dumps(
-        {"trade": "Plumber", "experience_years": 2, "skills": ["Leak repair"]}))
-    data = client.post("/api/profile/discover", json=BODY).json()  # selected Electrician
+        {"trade": "Plumber", "experience_years": 2, "skills": ["Wiring repair"]}))
+    data = client.post("/api/profile/discover", json={
+        **BODY, "transcript": "I repair wiring."
+    }).json()  # selected Electrician
     assert data["profile"]["trade"] == "Electrician"
     assert data["detected_trade"] == "Plumber"
     assert data["trade_mismatch"] is True
@@ -172,7 +176,8 @@ def test_trade_mismatch_is_reported_not_hidden(client, monkeypatch):
 # --- Extraction + persistence + GET ----------------------------------------
 def test_discover_saves_profile_and_self_reported_skills(client, monkeypatch, tmp_path):
     use_gemini(monkeypatch, GOOD)
-    r = client.post("/api/profile/discover", json=BODY)
+    transcript = "I install ceiling fans and repair wiring. I have five years of experience."
+    r = client.post("/api/profile/discover", json={**BODY, "transcript": transcript})
     assert r.status_code == 200
     data = r.json()
     assert data["profile"]["evidence_level"] == "SELF_REPORTED"
@@ -181,19 +186,23 @@ def test_discover_saves_profile_and_self_reported_skills(client, monkeypatch, tm
 
     conn = sqlite3.connect(tmp_path / "test.db")
     assert conn.execute("select trade, experience_years, evidence_level, raw_transcript from workers").fetchall() == [
-        ("Electrician", 5, "SELF_REPORTED", BODY["transcript"])]
+        ("Electrician", 5, "SELF_REPORTED", transcript)]
     assert conn.execute("select skill_name, evidence_level from worker_skills order by id").fetchall() == [
         ("Fan installation", "SELF_REPORTED"), ("Wiring repair", "SELF_REPORTED")]
 
 
 def test_get_worker_returns_saved_profile(client, monkeypatch):
     use_gemini(monkeypatch, GOOD)
-    wid = client.post("/api/profile/discover", json=BODY).json()["worker_id"]
+    transcript = "I install ceiling fans and repair wiring. I have five years of experience."
+    wid = client.post(
+        "/api/profile/discover",
+        json={**BODY, "transcript": transcript},
+    ).json()["worker_id"]
     r = client.get(f"/api/workers/{wid}")
     assert r.status_code == 200
     assert r.json() == {
         "id": wid, "name": "Ramesh", "language": "te", "location": "Kakinada",
-        "raw_transcript": BODY["transcript"], "trade": "Electrician",
+        "raw_transcript": transcript, "trade": "Electrician",
         "experience_years": 5, "evidence_level": "SELF_REPORTED",
         "extraction_source": "gemini",
         "skills": [
@@ -417,7 +426,9 @@ def test_model_cannot_set_evidence_level(client, monkeypatch):
     use_gemini(monkeypatch, json.dumps({
         "trade": "Electrician", "experience_years": 1, "skills": ["Wiring repair"],
         "evidence_level": "VERIFIED"}))
-    data = client.post("/api/profile/discover", json=BODY).json()
+    data = client.post("/api/profile/discover", json={
+        **BODY, "transcript": "I repair wiring."
+    }).json()
     assert data["profile"]["evidence_level"] == "SELF_REPORTED"
 
 
@@ -425,8 +436,69 @@ def test_skills_cleaned_and_deduped(client, monkeypatch):
     use_gemini(monkeypatch, json.dumps({
         "trade": "Electrician", "experience_years": 1,
         "skills": ["  Fan   installation ", "fan installation", "", "Wiring repair"]}))
-    skills = client.post("/api/profile/discover", json=BODY).json()["profile"]["skills"]
+    response = client.post("/api/profile/discover", json={
+        **BODY, "transcript": "I install ceiling fans and repair wiring."
+    })
+    assert response.status_code == 200
+    skills = response.json()["profile"]["skills"]
     assert skills == ["Fan installation", "Wiring repair"]
+
+
+def test_gemini_skills_not_mentioned_in_transcript_are_rejected(client, monkeypatch):
+    use_gemini(monkeypatch, GOOD)
+    transcript = "I am an electrician with five years of experience."
+
+    response = client.post(
+        "/api/profile/discover",
+        json={**BODY, "transcript": transcript},
+    )
+
+    assert response.status_code == 422
+    assert client.get("/api/workers/1").status_code == 404
+
+
+def test_gemini_accepts_skill_explicitly_mentioned_in_english(client, monkeypatch):
+    use_gemini(monkeypatch, json.dumps({
+        "trade": "Electrician", "experience_years": None, "skills": ["Wiring repair"]
+    }))
+
+    response = client.post(
+        "/api/profile/discover",
+        json={**BODY, "transcript": "I repair wiring."},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["profile"]["skills"] == ["Wiring repair"]
+    assert response.json()["profile"]["evidence_level"] == "SELF_REPORTED"
+
+
+def test_gemini_accepts_skill_explicitly_mentioned_in_telugu(client, monkeypatch):
+    use_gemini(monkeypatch, json.dumps({
+        "trade": "Electrician", "experience_years": None, "skills": ["Fan installation"]
+    }))
+
+    response = client.post(
+        "/api/profile/discover",
+        json={**BODY, "transcript": "ఫ్యాన్ అమర్చడం"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["profile"]["skills"] == ["Fan installation"]
+    assert response.json()["profile"]["evidence_level"] == "SELF_REPORTED"
+
+
+def test_gemini_negative_skill_claim_is_rejected_without_saving(client, monkeypatch):
+    use_gemini(monkeypatch, json.dumps({
+        "trade": "Electrician", "experience_years": None, "skills": ["Wiring repair"]
+    }))
+
+    response = client.post(
+        "/api/profile/discover",
+        json={**BODY, "transcript": "I don't repair wiring."},
+    )
+
+    assert response.status_code == 422
+    assert client.get("/api/workers/1").status_code == 404
 
 
 def test_no_skills_is_an_error_and_nothing_saved(client, monkeypatch):

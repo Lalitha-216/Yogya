@@ -1028,6 +1028,16 @@ def discover_profile(payload: DiscoverRequest) -> dict:
         extraction_source = "rule_based_fallback"
 
     skills = clean_skills(extraction.skills)
+    if extraction_source == "gemini":
+        _, transcript_skills = extract_rule_based_profile(
+            statement,
+            payload.selected_trade,
+        )
+        supported_skills = {skill.casefold() for skill in transcript_skills}
+        skills = [
+            skill for skill in skills
+            if skill.casefold() in supported_skills
+        ]
     if not skills and extraction_source != "rule_based_fallback":
         raise HTTPException(
             status_code=422,
