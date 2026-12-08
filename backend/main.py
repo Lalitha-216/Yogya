@@ -1027,9 +1027,10 @@ def discover_profile(payload: DiscoverRequest) -> dict:
         )
         extraction_source = "rule_based_fallback"
 
+    experience_years = extraction.experience_years
     skills = clean_skills(extraction.skills)
     if extraction_source == "gemini":
-        _, transcript_skills = extract_rule_based_profile(
+        experience_years, transcript_skills = extract_rule_based_profile(
             statement,
             payload.selected_trade,
         )
@@ -1048,7 +1049,7 @@ def discover_profile(payload: DiscoverRequest) -> dict:
     # returned alongside so a mismatch is visible rather than silently dropped.
     profile = ExtractedProfile(
         trade=payload.selected_trade,
-        experience_years=extraction.experience_years,
+        experience_years=experience_years,
         skills=skills,
         extraction_source=extraction_source,
     )

@@ -322,6 +322,126 @@ def test_fallback_keeps_unknown_experience_unknown(client, monkeypatch, tmp_path
         ).fetchone() == (0, 0)
 
 
+def test_gemini_experience_without_transcript_duration_is_unknown(
+    client, monkeypatch, tmp_path
+):
+    use_gemini(monkeypatch, json.dumps({
+        "trade": "Electrician", "experience_years": 5, "skills": ["Wiring repair"]
+    }))
+
+    response = client.post(
+        "/api/profile/discover",
+        json={**BODY, "transcript": "I repair wiring."},
+    )
+
+    assert response.status_code == 200
+    worker_id = response.json()["worker_id"]
+    assert response.json()["profile"]["experience_years"] is None
+    assert client.get(f"/api/workers/{worker_id}").json()["experience_years"] is None
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        assert conn.execute(
+            "SELECT experience_years, experience_known FROM workers"
+        ).fetchone() == (0, 0)
+
+
+def test_gemini_experience_keeps_transcript_supported_exact_value(
+    client, monkeypatch, tmp_path
+):
+    use_gemini(monkeypatch, json.dumps({
+        "trade": "Electrician", "experience_years": 5, "skills": ["Wiring repair"]
+    }))
+
+    response = client.post(
+        "/api/profile/discover",
+        json={
+            **BODY,
+            "transcript": "I repair wiring and have five years of experience.",
+        },
+    )
+
+    assert response.status_code == 200
+    worker_id = response.json()["worker_id"]
+    assert response.json()["profile"]["experience_years"] == 5
+    assert client.get(f"/api/workers/{worker_id}").json()["experience_years"] == 5
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        assert conn.execute(
+            "SELECT experience_years, experience_known FROM workers"
+        ).fetchone() == (5, 1)
+
+
+def test_gemini_experience_uses_transcript_value_over_model_value(
+    client, monkeypatch, tmp_path
+):
+    use_gemini(monkeypatch, json.dumps({
+        "trade": "Electrician", "experience_years": 5, "skills": ["Wiring repair"]
+    }))
+
+    response = client.post(
+        "/api/profile/discover",
+        json={
+            **BODY,
+            "transcript": "I repair wiring and have three years of experience.",
+        },
+    )
+
+    assert response.status_code == 200
+    worker_id = response.json()["worker_id"]
+    assert response.json()["profile"]["experience_years"] == 3
+    assert client.get(f"/api/workers/{worker_id}").json()["experience_years"] == 3
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        assert conn.execute(
+            "SELECT experience_years, experience_known FROM workers"
+        ).fetchone() == (3, 1)
+
+
+@pytest.mark.parametrize(
+    "duration",
+    [
+        "about five years",
+        "more than five years",
+        "సుమారు ఐదు సంవత్సరాలు",
+        "దాదాపు ఐదు సంవత్సరాలు",
+        "పైగా ఐదు సంవత్సరాలు",
+        "కంటే ఎక్కువ ఐదు సంవత్సరాలు",
+    ],
+)
+def test_gemini_approximate_experience_remains_unknown(
+    client, monkeypatch, tmp_path, duration
+):
+    use_gemini(monkeypatch, json.dumps({
+        "trade": "Electrician", "experience_years": 5, "skills": ["Wiring repair"]
+    }))
+
+    response = client.post(
+        "/api/profile/discover",
+        json={**BODY, "transcript": f"I repair wiring and {duration} of experience."},
+    )
+
+    assert response.status_code == 200
+    worker_id = response.json()["worker_id"]
+    assert response.json()["profile"]["experience_years"] is None
+    assert client.get(f"/api/workers/{worker_id}").json()["experience_years"] is None
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        assert conn.execute(
+            "SELECT experience_years, experience_known FROM workers"
+        ).fetchone() == (0, 0)
+
+
+def test_gemini_experience_supports_exact_telugu_duration(client, monkeypatch):
+    use_gemini(monkeypatch, json.dumps({
+        "trade": "Electrician", "experience_years": 2, "skills": ["Wiring repair"]
+    }))
+
+    response = client.post(
+        "/api/profile/discover",
+        json={**BODY, "transcript": "వైరింగ్ మరమ్మత్తు. ఐదు సంవత్సరాలు పని."},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["profile"]["experience_years"] == 5
+    assert response.json()["profile"]["evidence_level"] == "SELF_REPORTED"
+
+
 def test_fallback_without_supported_skills_still_creates_profile(client, monkeypatch):
     use_gemini(
         monkeypatch,
