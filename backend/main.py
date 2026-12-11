@@ -1094,9 +1094,8 @@ def get_worker(worker_id: int) -> dict:
     with db() as conn:
         row = conn.execute(
             """
-            SELECT id, name, language, location, raw_transcript, trade,
-                   experience_years, evidence_level, experience_known,
-                   extraction_source
+            SELECT id, name, language, location, trade, experience_years,
+                   evidence_level, experience_known, extraction_source
             FROM workers WHERE id = ?
             """,
             (worker_id,),
@@ -1113,11 +1112,10 @@ def get_worker(worker_id: int) -> dict:
         "name": row[1],
         "language": row[2],
         "location": row[3],
-        "raw_transcript": row[4],
-        "trade": row[5],
-        "experience_years": row[6] if row[8] else None,
-        "evidence_level": row[7],
-        "extraction_source": row[9],
+        "trade": row[4],
+        "experience_years": row[5] if row[7] else None,
+        "evidence_level": row[6],
+        "extraction_source": row[8],
         "skills": [{"skill_name": r[0], "evidence_level": r[1]} for r in skill_rows],
     }
 

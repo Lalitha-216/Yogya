@@ -191,7 +191,7 @@ def test_discover_saves_profile_and_self_reported_skills(client, monkeypatch, tm
         ("Fan installation", "SELF_REPORTED"), ("Wiring repair", "SELF_REPORTED")]
 
 
-def test_get_worker_returns_saved_profile(client, monkeypatch):
+def test_get_worker_returns_saved_profile_without_transcript(client, monkeypatch, tmp_path):
     use_gemini(monkeypatch, GOOD)
     transcript = "I install ceiling fans and repair wiring. I have five years of experience."
     wid = client.post(
@@ -202,7 +202,7 @@ def test_get_worker_returns_saved_profile(client, monkeypatch):
     assert r.status_code == 200
     assert r.json() == {
         "id": wid, "name": "Ramesh", "language": "te", "location": "Kakinada",
-        "raw_transcript": transcript, "trade": "Electrician",
+        "trade": "Electrician",
         "experience_years": 5, "evidence_level": "SELF_REPORTED",
         "extraction_source": "gemini",
         "skills": [
@@ -210,6 +210,11 @@ def test_get_worker_returns_saved_profile(client, monkeypatch):
             {"skill_name": "Wiring repair", "evidence_level": "SELF_REPORTED"},
         ],
     }
+    assert "raw_transcript" not in r.json()
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        assert conn.execute(
+            "SELECT raw_transcript FROM workers WHERE id = ?", (wid,)
+        ).fetchone() == (transcript,)
 
 
 def test_gemini_503_falls_back_and_persists_profile(client, monkeypatch, tmp_path):
@@ -237,7 +242,7 @@ def test_gemini_503_falls_back_and_persists_profile(client, monkeypatch, tmp_pat
 
     worker = client.get(f"/api/workers/{worker_id}")
     assert worker.status_code == 200
-    assert worker.json()["raw_transcript"] == transcript
+    assert "raw_transcript" not in worker.json()
     assert worker.json()["extraction_source"] == "rule_based_fallback"
     assert all(
         skill["evidence_level"] == "SELF_REPORTED"
