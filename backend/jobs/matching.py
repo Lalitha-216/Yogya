@@ -9,6 +9,10 @@ from typing import Iterable, Mapping, Sequence
 
 
 SUPPORTED_TRADES = {"Electrician", "Plumber"}
+SKILL_ALIASES = {
+    "pipe connection repair": "pipe joint repair",
+    "identify electrical wires": "wire identification",
+}
 
 
 @dataclass(frozen=True)
@@ -45,6 +49,12 @@ def normalize_skill_name(skill_name: str) -> str:
     if not isinstance(skill_name, str):
         return ""
     return " ".join(skill_name.strip().casefold().split())
+
+
+def canonical_skill_key(skill_name: str) -> str:
+    """Return a normalized skill key with only explicitly configured aliases resolved."""
+    normalized = normalize_skill_name(skill_name)
+    return SKILL_ALIASES.get(normalized, normalized)
 
 
 def load_demo_jobs(path: str | Path | None = None) -> tuple[JobListing, ...]:
@@ -132,11 +142,11 @@ def evidence_level_map(
             continue
         if level not in precedence:
             continue
-        normalized = normalize_skill_name(name)
-        if not normalized:
+        canonical = canonical_skill_key(name)
+        if not canonical:
             continue
-        if normalized not in evidence or precedence[level] > precedence[evidence[normalized]]:
-            evidence[normalized] = level
+        if canonical not in evidence or precedence[level] > precedence[evidence[canonical]]:
+            evidence[canonical] = level
     return evidence
 
 
@@ -163,7 +173,7 @@ def match_jobs(
                 continue
 
         required_names = [skill.strip() for skill in job.required_skills]
-        required_normalized = [normalize_skill_name(skill) for skill in required_names]
+        required_normalized = [canonical_skill_key(skill) for skill in required_names]
         if not required_normalized:
             percentage = 0.0
             matched: list[MatchedSkill] = []
