@@ -1667,6 +1667,9 @@ def test_passport_completed_assessment_includes_persisted_evidence(client, tmp_p
     assert data["assessment_summary"]["percentage"] == 75.0
     assert data["assessment_summary"]["completion_date"] == "2026-01-02T00:00:00+00:00"
     assert len(data["assessment_evidence"]["demonstrated_concepts"]) == 1
+    concept = data["assessment_evidence"]["demonstrated_concepts"][0]
+    assert concept["assessment_id"] == assessment_id
+    assert concept["question_id"] == "E03"
     assert len(data["assessment_evidence"]["relevant_feedback"]) == 1
     assert data["assessment_evidence"]["safety"]["safety_critical_misconception"] is True
     assert len(data["assessment_evidence"]["safety"]["concerns"]) == 1
@@ -2078,7 +2081,7 @@ def test_job_matching_non_demonstrated_concept_not_assessed(client, tmp_path):
     )
 
 
-def test_demo_verification_success_is_persisted_and_passport_shows_independent(client, tmp_path):
+def test_demo_verification_is_simulated_and_preserves_assessed_skill(client, tmp_path):
     worker_id = insert_assessment_test_worker(tmp_path / "test.db")
     with sqlite3.connect(tmp_path / "test.db") as conn:
         conn.execute(
@@ -2103,6 +2106,7 @@ def test_demo_verification_success_is_persisted_and_passport_shows_independent(c
     assert response.status_code == 200
     data = response.json()
     assert data["outcome"] == "VERIFIED"
+    assert data["verification_status"] == "SIMULATED"
     assert data["demo_assessor_access"] is True
     assert data["assessor_identity_authenticated"] is False
 
@@ -2113,8 +2117,30 @@ def test_demo_verification_success_is_persisted_and_passport_shows_independent(c
         if skill["skill_name"].lower() == "electrical safety"
     ]
     assert electrical
-    assert electrical[0]["evidence_level"] == "INDEPENDENTLY_VERIFIED"
-    assert electrical[0]["source"] == "demo_human_verification"
+    assert all(skill["evidence_level"] == "ASSESSED" for skill in electrical)
+    simulated = passport["simulated_verifications"]
+    assert len(simulated) == 1
+    assert simulated[0] == {
+        "skill_name": "Electrical safety",
+        "outcome": "VERIFIED",
+        "verification_status": "SIMULATED",
+        "verification_id": data["verification_id"],
+        "assessor_identifier": "DEMO-ASSESSOR-001",
+        "evidence": "Observed isolation and voltage testing.",
+        "notes": "Demo assessor record",
+        "verified_at": data["verified_at"],
+        "assessor_identity_authenticated": False,
+    }
+
+    jobs = client.get(f"/api/workers/{worker_id}/jobs").json()["jobs"]
+    matched_electrical = [
+        skill
+        for job in jobs
+        for skill in job["matched_skills"]
+        if skill["skill_name"].lower() == "electrical safety"
+    ]
+    assert matched_electrical
+    assert all(skill["evidence_level"] == "ASSESSED" for skill in matched_electrical)
 
 
 def test_verification_rejects_unknown_worker(client):
@@ -2178,7 +2204,7 @@ def test_verification_rejects_unrelated_skill(client, tmp_path):
     assert response.status_code == 422
 
 
-def test_latest_not_verified_removes_older_independent_status(client, tmp_path):
+def test_latest_not_verified_removes_older_simulated_success_metadata(client, tmp_path):
     worker_id = insert_assessment_test_worker(tmp_path / "test.db")
     with sqlite3.connect(tmp_path / "test.db") as conn:
         conn.execute(
@@ -2219,6 +2245,17 @@ def test_latest_not_verified_removes_older_independent_status(client, tmp_path):
     ]
     assert electrical
     assert electrical[0]["evidence_level"] == "ASSESSED"
+    simulated = [
+        verification
+        for verification in passport.json()["simulated_verifications"]
+        if " ".join(verification["skill_name"].casefold().split())
+        == "electrical safety"
+    ]
+    assert len(simulated) == 1
+    assert simulated[0]["outcome"] == "NOT_VERIFIED"
+    assert simulated[0]["verification_status"] == "SIMULATED"
+    assert simulated[0]["evidence"] == "Latest observation"
+    assert simulated[0]["assessor_identifier"] == "DEMO-ASSESSOR-002"
 
     jobs = client.get(f"/api/workers/{worker_id}/jobs").json()["jobs"]
     electrical_jobs = [
@@ -2228,10 +2265,7 @@ def test_latest_not_verified_removes_older_independent_status(client, tmp_path):
         if skill["skill_name"].lower() == "electrical safety"
     ]
     assert electrical_jobs
-    assert all(
-        skill["evidence_level"] != "INDEPENDENTLY_VERIFIED"
-        for skill in electrical_jobs
-    )
+    assert all(skill["evidence_level"] == "ASSESSED" for skill in electrical_jobs)
 
     with sqlite3.connect(tmp_path / "test.db") as conn:
         historical_outcomes = conn.execute(
@@ -2274,6 +2308,7 @@ def test_verification_skill_normalization_for_case_and_repeated_whitespace(
     )
 
     assert verified.status_code == 200
+    assert verified.json()["verification_status"] == "SIMULATED"
     passport = client.get(f"/api/workers/{worker_id}/passport")
     assert passport.status_code == 200
     electrical = [
@@ -2282,7 +2317,13 @@ def test_verification_skill_normalization_for_case_and_repeated_whitespace(
         if " ".join(skill["skill_name"].lower().split()) == "electrical safety"
     ]
     assert electrical
-    assert electrical[0]["evidence_level"] == "INDEPENDENTLY_VERIFIED"
+    assert electrical[0]["evidence_level"] == "ASSESSED"
+    simulated = passport.json()["simulated_verifications"]
+    assert len(simulated) == 1
+    assert " ".join(simulated[0]["skill_name"].casefold().split()) == "electrical safety"
+    assert simulated[0]["outcome"] == "VERIFIED"
+    assert simulated[0]["verification_status"] == "SIMULATED"
+    assert simulated[0]["assessor_identity_authenticated"] is False
 
 
 def test_verification_audit_history_preserves_records(client, tmp_path):
@@ -2318,6 +2359,28 @@ def test_verification_audit_history_preserves_records(client, tmp_path):
 
     assert first.status_code == 200
     assert second.status_code == 200
+    assert first.json()["verification_status"] == "SIMULATED"
+    assert second.json()["verification_status"] == "SIMULATED"
+    passport = client.get(f"/api/workers/{worker_id}/passport").json()
+    electrical = [
+        skill
+        for skill in passport["recognized_skills"]
+        if skill["skill_name"].lower() == "electrical safety"
+    ]
+    assert electrical
+    assert all(skill["evidence_level"] == "SELF_REPORTED" for skill in electrical)
+    assert len(passport["simulated_verifications"]) == 1
+    assert passport["simulated_verifications"][0]["outcome"] == "NOT_VERIFIED"
+
+    jobs = client.get(f"/api/workers/{worker_id}/jobs").json()["jobs"]
+    matched_electrical = [
+        skill
+        for job in jobs
+        for skill in job["matched_skills"]
+        if skill["skill_name"].lower() == "electrical safety"
+    ]
+    assert matched_electrical
+    assert all(skill["evidence_level"] == "SELF_REPORTED" for skill in matched_electrical)
     with sqlite3.connect(tmp_path / "test.db") as conn:
         records = conn.execute(
             "SELECT outcome FROM verification_records "

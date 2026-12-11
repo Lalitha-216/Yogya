@@ -1300,6 +1300,7 @@ def create_demo_verification(payload: DemoVerificationRequest) -> dict:
         "skill_name": canonical_skill_name,
         "assessor_identifier": assessor_identifier,
         "outcome": payload.outcome,
+        "verification_status": "SIMULATED",
         "evidence": evidence,
         "notes": notes,
         "verified_at": verified_at,
@@ -1491,6 +1492,7 @@ def get_worker_passport(worker_id: int) -> dict:
                         rationale = concept.get("rationale")
                         demonstrated_concepts.append(
                             {
+                                "assessment_id": assessment_id,
                                 "question_id": question_id,
                                 "skill_tag": skill_tag,
                                 "concept": concept.get("concept"),
@@ -1559,14 +1561,14 @@ def get_worker_passport(worker_id: int) -> dict:
         if normalized and normalized not in latest_verification_by_skill:
             latest_verification_by_skill[normalized] = row
 
-    verified_skill_entries: dict[str, dict[str, object]] = {}
+    latest_simulated_verifications = []
     for normalized, row in latest_verification_by_skill.items():
         skill_name, outcome, evidence, notes, assessor_identifier, verified_at, record_id = row
-        if outcome == "VERIFIED":
-            verified_skill_entries[normalized] = {
+        latest_simulated_verifications.append(
+            {
                 "skill_name": skill_name,
-                "evidence_level": "INDEPENDENTLY_VERIFIED",
-                "source": "demo_human_verification",
+                "outcome": outcome,
+                "verification_status": "SIMULATED",
                 "verification_id": record_id,
                 "assessor_identifier": assessor_identifier,
                 "evidence": evidence,
@@ -1574,18 +1576,7 @@ def get_worker_passport(worker_id: int) -> dict:
                 "verified_at": verified_at,
                 "assessor_identity_authenticated": False,
             }
-
-    if verified_skill_entries:
-        de_deduplicated: dict[str, dict[str, object]] = {}
-        for skill in recognized_skills:
-            normalized = normalize_skill_name(str(skill["skill_name"]))
-            if normalized in verified_skill_entries:
-                de_deduplicated[normalized] = verified_skill_entries[normalized]
-            else:
-                de_deduplicated.setdefault(normalized, skill)
-        for normalized, entry in verified_skill_entries.items():
-            de_deduplicated.setdefault(normalized, entry)
-        recognized_skills = list(de_deduplicated.values())
+        )
 
     return {
         "worker_profile": {
@@ -1601,6 +1592,7 @@ def get_worker_passport(worker_id: int) -> dict:
             "extraction_source": worker[8],
         },
         "recognized_skills": recognized_skills,
+        "simulated_verifications": latest_simulated_verifications,
         "assessment_summary": assessment_summary,
         "assessment_evidence": {
             "demonstrated_concepts": demonstrated_concepts,
@@ -1712,39 +1704,6 @@ def get_worker_jobs(worker_id: int, location: str | None = None) -> dict:
                     "evidence_level": "ASSESSED",
                 }
             )
-
-    with db() as conn:
-        verification_rows = conn.execute(
-            """
-            SELECT skill_name, outcome
-            FROM verification_records
-            WHERE worker_id = ?
-            ORDER BY verified_at DESC, id DESC
-            """,
-            (worker_id,),
-        ).fetchall()
-    latest_verification_by_skill: dict[str, str] = {}
-    for skill_name, outcome in verification_rows:
-        normalized = normalize_skill_name(skill_name)
-        if normalized and normalized not in latest_verification_by_skill:
-            latest_verification_by_skill[normalized] = outcome
-    for normalized, outcome in latest_verification_by_skill.items():
-        if outcome != "VERIFIED":
-            continue
-        verified_skill_name = next(
-            (
-                row[0]
-                for row in verification_rows
-                if normalize_skill_name(row[0]) == normalized
-            ),
-            normalized,
-        )
-        worker_skills.append(
-            {
-                "skill_name": verified_skill_name,
-                "evidence_level": "INDEPENDENTLY_VERIFIED",
-            }
-        )
 
     try:
         jobs = load_demo_jobs()
