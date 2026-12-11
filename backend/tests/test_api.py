@@ -1670,15 +1670,14 @@ def test_passport_completed_assessment_includes_persisted_evidence(client, tmp_p
     assert len(data["assessment_evidence"]["relevant_feedback"]) == 1
     assert data["assessment_evidence"]["safety"]["safety_critical_misconception"] is True
     assert len(data["assessment_evidence"]["safety"]["concerns"]) == 1
-    assessed_skills = [
-        skill
-        for skill in data["recognized_skills"]
-        if skill["evidence_level"] == "ASSESSED"
-    ]
-    assert assessed_skills
     assert any(
+        concept["concept"] == "supply must be isolated"
+        for concept in data["assessment_evidence"]["demonstrated_concepts"]
+    )
+    assert not any(
         skill["skill_name"] == "Electrical safety"
-        for skill in assessed_skills
+        and skill["evidence_level"] == "ASSESSED"
+        for skill in data["recognized_skills"]
     )
 
 
@@ -1936,6 +1935,8 @@ def insert_completed_assessment_for_job_evidence(
     *,
     total_score,
     demonstrated,
+    safety_flag=0,
+    second_safe_demonstrated_answer=False,
 ):
     with sqlite3.connect(tmp_path / "test.db") as conn:
         cursor = conn.execute(
@@ -1972,17 +1973,64 @@ def insert_completed_assessment_for_job_evidence(
             + ("true" if demonstrated else "false")
             + ',"evidence":null,"rationale":"The answer does not demonstrate isolation"}]}'
         )
+        safety_reason = "Unsafe working practice" if safety_flag else None
+        safety_concerns = (
+            '[{"concern":"Unsafe action","evidence":"power is on"}]'
+            if safety_flag
+            else "[]"
+        )
         conn.execute(
             """
             INSERT INTO assessment_answers (
                 assessment_id, question_id, stage_number, answer_text,
                 answer_source, score, rubric_feedback_json, safety_flag,
                 safety_reason, safety_concerns_json, answered_at
-            ) VALUES (?, 'E03', 1, 'Test answer', 'TEXT', ?, ?, 0,
-                      NULL, '[]', '2026-01-02T00:00:00+00:00')
+            ) VALUES (?, 'E03', 1, 'Test answer', 'TEXT', ?, ?, ?,
+                      ?, ?, '2026-01-02T00:00:00+00:00')
             """,
-            (assessment_id, 4 if demonstrated else 1, feedback),
+            (
+                assessment_id,
+                4 if demonstrated else 1,
+                feedback,
+                safety_flag,
+                safety_reason,
+                safety_concerns,
+            ),
         )
+        if second_safe_demonstrated_answer:
+            conn.execute(
+                """
+                UPDATE questions
+                SET skill_tag = 'Electrical safety'
+                WHERE question_id = 'E04'
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO assessment_questions (
+                    assessment_id, question_id, stage_number, question_order,
+                    selection_reason, selected_at
+                ) VALUES (?, 'E04', 1, 2, 'Safe evidence test',
+                          '2026-01-01T00:00:00+00:00')
+                """,
+                (assessment_id,),
+            )
+            safe_feedback = (
+                '{"feedback":"Safe demonstrated evidence","concept_evaluations":'
+                '[{"concept":"supply must be isolated","demonstrated":true,'
+                '"evidence":"isolate the supply","rationale":"Demonstrated"}]}'
+            )
+            conn.execute(
+                """
+                INSERT INTO assessment_answers (
+                    assessment_id, question_id, stage_number, answer_text,
+                    answer_source, score, rubric_feedback_json, safety_flag,
+                    safety_reason, safety_concerns_json, answered_at
+                ) VALUES (?, 'E04', 1, 'Safe test answer', 'TEXT', 4, ?, 0,
+                          NULL, '[]', '2026-01-02T00:00:00+00:00')
+                """,
+                (assessment_id, safe_feedback),
+            )
         conn.commit()
     return assessment_id
 
@@ -2311,6 +2359,88 @@ def test_job_matching_demonstrated_concept_is_assessed(client, tmp_path):
     assert all(
         skill["evidence_level"] == "ASSESSED"
         for skill in electrical_safety_matches
+    )
+
+
+def test_job_matching_safety_misconception_does_not_assess_skill(client, tmp_path):
+    worker_id = insert_assessment_test_worker(tmp_path / "test.db")
+    insert_completed_assessment_for_job_evidence(
+        tmp_path,
+        worker_id,
+        total_score=18,
+        demonstrated=True,
+        safety_flag=1,
+    )
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        conn.execute(
+            """
+            UPDATE worker_skills
+            SET skill_name = 'Electrical safety',
+                evidence_level = 'SELF_REPORTED'
+            WHERE worker_id = ?
+            """,
+            (worker_id,),
+        )
+        conn.commit()
+
+    response = client.get(f"/api/workers/{worker_id}/jobs")
+
+    assert response.status_code == 200
+    electrical_safety_matches = [
+        skill
+        for job in response.json()["jobs"]
+        for skill in job["matched_skills"]
+        if skill["skill_name"].lower() == "electrical safety"
+    ]
+    assert electrical_safety_matches
+    assert all(
+        skill["evidence_level"] == "SELF_REPORTED"
+        for skill in electrical_safety_matches
+    )
+
+
+def test_safe_answer_for_skill_assesses_it_despite_other_safety_flag(
+    client, tmp_path
+):
+    worker_id = insert_assessment_test_worker(tmp_path / "test.db")
+    insert_completed_assessment_for_job_evidence(
+        tmp_path,
+        worker_id,
+        total_score=18,
+        demonstrated=True,
+        safety_flag=1,
+        second_safe_demonstrated_answer=True,
+    )
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        conn.execute(
+            """
+            UPDATE worker_skills
+            SET skill_name = 'Electrical safety',
+                evidence_level = 'SELF_REPORTED'
+            WHERE worker_id = ?
+            """,
+            (worker_id,),
+        )
+        conn.commit()
+
+    passport_response = client.get(f"/api/workers/{worker_id}/passport")
+    assert passport_response.status_code == 200
+    passport = passport_response.json()
+    assert passport["assessment_evidence"]["safety"]["safety_critical_misconception"]
+    assert passport["assessment_evidence"]["safety"]["concerns"]
+    assert any(
+        skill["skill_name"] == "Electrical safety"
+        and skill["evidence_level"] == "ASSESSED"
+        for skill in passport["recognized_skills"]
+    )
+
+    jobs_response = client.get(f"/api/workers/{worker_id}/jobs")
+    assert jobs_response.status_code == 200
+    assert any(
+        skill["skill_name"] == "Electrical safety"
+        and skill["evidence_level"] == "ASSESSED"
+        for job in jobs_response.json()["jobs"]
+        for skill in job["matched_skills"]
     )
 
 

@@ -1482,7 +1482,10 @@ def get_worker_passport(worker_id: int) -> dict:
                 concept_evaluations = feedback.get("concept_evaluations", [])
                 if isinstance(concept_evaluations, list):
                     for concept in concept_evaluations:
-                        if not isinstance(concept, dict) or not concept.get("demonstrated"):
+                        if (
+                            not isinstance(concept, dict)
+                            or concept.get("demonstrated") is not True
+                        ):
                             continue
                         evidence = concept.get("evidence")
                         rationale = concept.get("rationale")
@@ -1495,7 +1498,11 @@ def get_worker_passport(worker_id: int) -> dict:
                                 "rationale": rationale,
                             }
                         )
-                        if skill_tag:
+                        if (
+                            isinstance(skill_tag, str)
+                            and skill_tag.strip()
+                            and safety_flag == 0
+                        ):
                             assessed_skills[skill_tag] = True
 
             if safety_flag == 1:
@@ -1662,7 +1669,7 @@ def get_worker_jobs(worker_id: int, location: str | None = None) -> dict:
         with db() as conn:
             assessed_rows = conn.execute(
                 """
-                SELECT aa.rubric_feedback_json, q.skill_tag
+                SELECT aa.rubric_feedback_json, q.skill_tag, aa.safety_flag
                 FROM assessment_answers AS aa
                 JOIN assessment_questions AS aq
                   ON aq.assessment_id = aa.assessment_id
@@ -1675,8 +1682,12 @@ def get_worker_jobs(worker_id: int, location: str | None = None) -> dict:
                 (assessment_id,),
             ).fetchall()
         assessed_skills = set()
-        for feedback_json, skill_tag in assessed_rows:
-            if not skill_tag:
+        for feedback_json, skill_tag, safety_flag in assessed_rows:
+            if (
+                not isinstance(skill_tag, str)
+                or not skill_tag.strip()
+                or safety_flag != 0
+            ):
                 continue
             feedback = parse_passport_json(
                 feedback_json,
