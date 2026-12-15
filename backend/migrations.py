@@ -416,11 +416,37 @@ def _add_profile_discovery_metadata(connection: sqlite3.Connection) -> None:
         )
 
 
+def _add_supabase_user_id(connection: sqlite3.Connection) -> None:
+    """Associate workers with unique, optional Supabase Auth user IDs."""
+    columns = {
+        row[1]
+        for row in connection.execute("PRAGMA table_info(workers)").fetchall()
+    }
+    if "supabase_user_id" not in columns:
+        connection.execute(
+            "ALTER TABLE workers ADD COLUMN supabase_user_id TEXT"
+        )
+
+    index = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'index' "
+        "AND name = 'idx_workers_supabase_user_id'"
+    ).fetchone()
+    if index is None:
+        connection.execute(
+            """
+            CREATE UNIQUE INDEX idx_workers_supabase_user_id
+            ON workers (supabase_user_id)
+            WHERE supabase_user_id IS NOT NULL
+            """
+        )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "create_assessment_schema", _create_assessment_schema),
     Migration(2, "seed_assessment_question_bank", _seed_question_bank),
     Migration(3, "create_verification_records", _create_verification_records_schema),
     Migration(4, "add_profile_discovery_metadata", _add_profile_discovery_metadata),
+    Migration(5, "add_supabase_user_id", _add_supabase_user_id),
 )
 
 

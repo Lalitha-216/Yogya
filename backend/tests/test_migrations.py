@@ -45,6 +45,30 @@ def insert_worker(connection):
     return cursor.lastrowid
 
 
+def create_legacy_worker_tables(connection):
+    connection.executescript(
+        """
+        CREATE TABLE workers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            language TEXT NOT NULL,
+            location TEXT DEFAULT '',
+            raw_transcript TEXT NOT NULL,
+            trade TEXT NOT NULL,
+            experience_years INTEGER NOT NULL,
+            evidence_level TEXT NOT NULL
+        );
+        CREATE TABLE worker_skills (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            worker_id INTEGER NOT NULL,
+            skill_name TEXT NOT NULL,
+            evidence_level TEXT NOT NULL,
+            FOREIGN KEY (worker_id) REFERENCES workers (id)
+        );
+        """
+    )
+
+
 def insert_question(connection, question_id="E01"):
     if connection.execute(
         "SELECT 1 FROM questions WHERE question_id = ?",
@@ -431,7 +455,11 @@ def test_init_db_preserves_legacy_tables_and_records_created_before_initializati
         ).fetchone() == (1, "gemini")
         assert connection.execute(
             "SELECT name FROM pragma_table_info('workers')"
-        ).fetchall()[-2:] == [("experience_known",), ("extraction_source",)]
+        ).fetchall()[-3:] == [
+            ("experience_known",),
+            ("extraction_source",),
+            ("supabase_user_id",),
+        ]
         assert connection.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'worker_skills'"
         ).fetchone() == skills_schema_before
@@ -678,6 +706,211 @@ def test_verification_records_migration_creates_table_constraints_and_indexes(
         connection.close()
 
 
+def test_supabase_user_id_migration_adds_nullable_column_and_leaves_workers_unlinked(
+    tmp_path,
+):
+    connection = open_database(tmp_path / "supabase-user-id-legacy.db")
+    try:
+        create_legacy_worker_tables(connection)
+        worker_ids = [insert_worker(connection) for _ in range(2)]
+        profiles_before = connection.execute(
+            "SELECT id, name, language, location, raw_transcript, trade, "
+            "experience_years, evidence_level FROM workers ORDER BY id"
+        ).fetchall()
+        connection.commit()
+
+        apply_migrations(connection)
+
+        columns = {
+            row[1]: (row[2], row[3], row[4])
+            for row in connection.execute("PRAGMA table_info(workers)")
+        }
+        assert columns["supabase_user_id"] == ("TEXT", 0, None)
+        assert connection.execute(
+            "SELECT id, name, language, location, raw_transcript, trade, "
+            "experience_years, evidence_level FROM workers ORDER BY id"
+        ).fetchall() == profiles_before
+        assert connection.execute(
+            "SELECT id, supabase_user_id FROM workers ORDER BY id"
+        ).fetchall() == [(worker_id, None) for worker_id in worker_ids]
+
+        indexes = {
+            row[1]: (row[2], row[4])
+            for row in connection.execute("PRAGMA index_list(workers)")
+        }
+        assert indexes["idx_workers_supabase_user_id"] == (1, 1)
+        assert connection.execute(
+            "SELECT sql FROM sqlite_master "
+            "WHERE type = 'index' AND name = 'idx_workers_supabase_user_id'"
+        ).fetchone()[0].rstrip().endswith(
+            "WHERE supabase_user_id IS NOT NULL"
+        )
+        assert connection.execute(
+            "SELECT version, name FROM schema_migrations WHERE version = 5"
+        ).fetchone() == (5, "add_supabase_user_id")
+
+        migration_module._add_supabase_user_id(connection)
+    finally:
+        connection.close()
+
+
+def test_supabase_user_id_index_allows_nulls_and_rejects_duplicate_ids(
+    tmp_path,
+    monkeypatch,
+):
+    database_path = initialize_assessment_database(tmp_path, monkeypatch)
+    with main.db() as connection:
+        worker_ids = [insert_worker(connection) for _ in range(3)]
+        assert connection.execute(
+            "SELECT COUNT(*) FROM workers WHERE supabase_user_id IS NULL"
+        ).fetchone() == (3,)
+
+        connection.execute(
+            "UPDATE workers SET supabase_user_id = ? WHERE id = ?",
+            ("supabase-user-1", worker_ids[0]),
+        )
+        connection.execute(
+            "UPDATE workers SET supabase_user_id = ? WHERE id = ?",
+            ("supabase-user-2", worker_ids[1]),
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "UPDATE workers SET supabase_user_id = ? WHERE id = ?",
+                ("supabase-user-1", worker_ids[2]),
+            )
+
+    with main.db() as connection:
+        assert connection.execute(
+            "SELECT id, supabase_user_id FROM workers ORDER BY id"
+        ).fetchall() == [
+            (worker_ids[0], "supabase-user-1"),
+            (worker_ids[1], "supabase-user-2"),
+            (worker_ids[2], None),
+        ]
+
+
+def test_supabase_user_id_migration_preserves_profiles_and_history(tmp_path):
+    connection = open_database(tmp_path / "supabase-user-id-history.db")
+    try:
+        create_legacy_worker_tables(connection)
+        worker_id = insert_worker(connection)
+        connection.execute(
+            """
+            INSERT INTO worker_skills (worker_id, skill_name, evidence_level)
+            VALUES (?, ?, ?)
+            """,
+            (worker_id, "Wiring repair", "SELF_REPORTED"),
+        )
+        connection.commit()
+        apply_migrations(connection, MIGRATIONS[:4])
+
+        insert_question(connection)
+        assessment_id = insert_assessment(connection, worker_id)
+        insert_selection(connection, assessment_id)
+        insert_answer(connection, assessment_id)
+        connection.execute(
+            """
+            INSERT INTO verification_records (
+                worker_id, skill_name, assessor_identifier, outcome,
+                evidence, notes, verified_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                worker_id,
+                "Wiring repair",
+                "assessor-1",
+                "VERIFIED",
+                "Observed safe repair",
+                "No issues",
+                "2026-01-02T00:00:00+00:00",
+            ),
+        )
+
+        profile_before = connection.execute(
+            "SELECT * FROM workers ORDER BY id"
+        ).fetchall()
+        table_root_page = connection.execute(
+            "SELECT rootpage FROM sqlite_master "
+            "WHERE type = 'table' AND name = 'workers'"
+        ).fetchone()
+        preserved_tables = (
+            "worker_skills",
+            "assessments",
+            "assessment_questions",
+            "assessment_answers",
+            "verification_records",
+        )
+        history_before = {
+            table: connection.execute(
+                f'SELECT * FROM "{table}" ORDER BY id'
+            ).fetchall()
+            for table in preserved_tables
+        }
+        connection.commit()
+
+        apply_migrations(connection, MIGRATIONS[4:])
+
+        profile_after = connection.execute(
+            "SELECT id, name, language, location, raw_transcript, trade, "
+            "experience_years, evidence_level, experience_known, extraction_source "
+            "FROM workers ORDER BY id"
+        ).fetchall()
+        assert profile_after == [profile_before[0]]
+        assert connection.execute(
+            "SELECT supabase_user_id FROM workers WHERE id = ?",
+            (worker_id,),
+        ).fetchone() == (None,)
+        assert connection.execute(
+            "SELECT rootpage FROM sqlite_master "
+            "WHERE type = 'table' AND name = 'workers'"
+        ).fetchone() == table_root_page
+        assert {
+            table: connection.execute(
+                f'SELECT * FROM "{table}" ORDER BY id'
+            ).fetchall()
+            for table in preserved_tables
+        } == history_before
+    finally:
+        connection.close()
+
+
+def test_supabase_user_id_migration_is_safe_on_repeated_initialization(
+    tmp_path,
+    monkeypatch,
+):
+    database_path = initialize_assessment_database(tmp_path, monkeypatch)
+    with main.db() as connection:
+        worker_id = insert_worker(connection)
+        connection.execute(
+            "UPDATE workers SET supabase_user_id = ? WHERE id = ?",
+            ("supabase-user-1", worker_id),
+        )
+        workers_before = connection.execute(
+            "SELECT * FROM workers ORDER BY id"
+        ).fetchall()
+        migrations_before = connection.execute(
+            "SELECT version, name, applied_at FROM schema_migrations ORDER BY version"
+        ).fetchall()
+        index_count_before = connection.execute(
+            "SELECT COUNT(*) FROM sqlite_master "
+            "WHERE type = 'index' AND name = 'idx_workers_supabase_user_id'"
+        ).fetchone()
+
+    main.init_db()
+
+    with main.db() as connection:
+        assert connection.execute(
+            "SELECT * FROM workers ORDER BY id"
+        ).fetchall() == workers_before
+        assert connection.execute(
+            "SELECT version, name, applied_at FROM schema_migrations ORDER BY version"
+        ).fetchall() == migrations_before
+        assert connection.execute(
+            "SELECT COUNT(*) FROM sqlite_master "
+            "WHERE type = 'index' AND name = 'idx_workers_supabase_user_id'"
+        ).fetchone() == index_count_before == (1,)
+
+
 def test_question_seed_migration_inserts_24_questions_with_expected_trade_counts(
     tmp_path,
     monkeypatch,
@@ -693,7 +926,7 @@ def test_question_seed_migration_inserts_24_questions_with_expected_trade_counts
         assert sum(trade == Trade.PLUMBER.value for _, trade in rows) == 12
         assert {version for version, in connection.execute(
             "SELECT version FROM schema_migrations"
-        )} == {1, 2, 3, 4}
+        )} == {1, 2, 3, 4, 5}
     finally:
         connection.close()
 
@@ -824,7 +1057,7 @@ def test_matching_existing_question_content_is_skipped(tmp_path, monkeypatch):
         ).fetchone() == row
         assert connection.execute(
             "SELECT version FROM schema_migrations ORDER BY version"
-        ).fetchall() == [(1,), (2,), (3,), (4,)]
+        ).fetchall() == [(1,), (2,), (3,), (4,), (5,)]
     finally:
         connection.close()
 
@@ -865,7 +1098,7 @@ def test_conflicting_question_content_raises_and_rolls_back_seed_transaction(
         ]
         assert connection.execute(
             "SELECT version FROM schema_migrations ORDER BY version"
-        ).fetchall() == [(1,), (3,), (4,)]
+        ).fetchall() == [(1,), (3,), (4,), (5,)]
     finally:
         connection.close()
 
@@ -894,7 +1127,7 @@ def test_invalid_question_data_is_rejected_without_partial_seed(
         assert connection.execute("SELECT COUNT(*) FROM questions").fetchone() == (0,)
         assert connection.execute(
             "SELECT version FROM schema_migrations ORDER BY version"
-        ).fetchall() == [(1,), (3,), (4,)]
+        ).fetchall() == [(1,), (3,), (4,), (5,)]
     finally:
         connection.close()
 
