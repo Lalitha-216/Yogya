@@ -154,7 +154,9 @@ def test_invalid_trade_rejected(client, monkeypatch):
 def test_selected_trade_sent_to_gemini_and_saved(client, monkeypatch):
     fake = use_gemini(monkeypatch, json.dumps(
         {"trade": "Plumber", "experience_years": 3, "skills": ["Pipe fitting"]}))
-    r = client.post("/api/profile/discover", json={**BODY, "selected_trade": "Plumber"})
+    r = client.post("/api/profile/discover", json={
+        **BODY, "selected_trade": "Plumber", "transcript": "I fit pipes."
+    })
     assert r.status_code == 200
     assert "declared their trade as: Plumber" in fake.models.calls[0]["contents"]
     assert client.get(f"/api/workers/{r.json()['worker_id']}").json()["trade"] == "Plumber"
@@ -162,8 +164,10 @@ def test_selected_trade_sent_to_gemini_and_saved(client, monkeypatch):
 
 def test_trade_mismatch_is_reported_not_hidden(client, monkeypatch):
     use_gemini(monkeypatch, json.dumps(
-        {"trade": "Plumber", "experience_years": 2, "skills": ["Leak repair"]}))
-    data = client.post("/api/profile/discover", json=BODY).json()  # selected Electrician
+        {"trade": "Plumber", "experience_years": 2, "skills": ["Wiring repair"]}))
+    data = client.post("/api/profile/discover", json={
+        **BODY, "transcript": "I repair wiring."
+    }).json()  # selected Electrician
     assert data["profile"]["trade"] == "Electrician"
     assert data["detected_trade"] == "Plumber"
     assert data["trade_mismatch"] is True
@@ -172,7 +176,8 @@ def test_trade_mismatch_is_reported_not_hidden(client, monkeypatch):
 # --- Extraction + persistence + GET ----------------------------------------
 def test_discover_saves_profile_and_self_reported_skills(client, monkeypatch, tmp_path):
     use_gemini(monkeypatch, GOOD)
-    r = client.post("/api/profile/discover", json=BODY)
+    transcript = "I install ceiling fans and repair wiring. I have five years of experience."
+    r = client.post("/api/profile/discover", json={**BODY, "transcript": transcript})
     assert r.status_code == 200
     data = r.json()
     assert data["profile"]["evidence_level"] == "SELF_REPORTED"
@@ -181,19 +186,23 @@ def test_discover_saves_profile_and_self_reported_skills(client, monkeypatch, tm
 
     conn = sqlite3.connect(tmp_path / "test.db")
     assert conn.execute("select trade, experience_years, evidence_level, raw_transcript from workers").fetchall() == [
-        ("Electrician", 5, "SELF_REPORTED", BODY["transcript"])]
+        ("Electrician", 5, "SELF_REPORTED", transcript)]
     assert conn.execute("select skill_name, evidence_level from worker_skills order by id").fetchall() == [
         ("Fan installation", "SELF_REPORTED"), ("Wiring repair", "SELF_REPORTED")]
 
 
-def test_get_worker_returns_saved_profile(client, monkeypatch):
+def test_get_worker_returns_saved_profile_without_transcript(client, monkeypatch, tmp_path):
     use_gemini(monkeypatch, GOOD)
-    wid = client.post("/api/profile/discover", json=BODY).json()["worker_id"]
+    transcript = "I install ceiling fans and repair wiring. I have five years of experience."
+    wid = client.post(
+        "/api/profile/discover",
+        json={**BODY, "transcript": transcript},
+    ).json()["worker_id"]
     r = client.get(f"/api/workers/{wid}")
     assert r.status_code == 200
     assert r.json() == {
         "id": wid, "name": "Ramesh", "language": "te", "location": "Kakinada",
-        "raw_transcript": BODY["transcript"], "trade": "Electrician",
+        "trade": "Electrician",
         "experience_years": 5, "evidence_level": "SELF_REPORTED",
         "extraction_source": "gemini",
         "skills": [
@@ -201,6 +210,11 @@ def test_get_worker_returns_saved_profile(client, monkeypatch):
             {"skill_name": "Wiring repair", "evidence_level": "SELF_REPORTED"},
         ],
     }
+    assert "raw_transcript" not in r.json()
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        assert conn.execute(
+            "SELECT raw_transcript FROM workers WHERE id = ?", (wid,)
+        ).fetchone() == (transcript,)
 
 
 def test_gemini_503_falls_back_and_persists_profile(client, monkeypatch, tmp_path):
@@ -228,7 +242,7 @@ def test_gemini_503_falls_back_and_persists_profile(client, monkeypatch, tmp_pat
 
     worker = client.get(f"/api/workers/{worker_id}")
     assert worker.status_code == 200
-    assert worker.json()["raw_transcript"] == transcript
+    assert "raw_transcript" not in worker.json()
     assert worker.json()["extraction_source"] == "rule_based_fallback"
     assert all(
         skill["evidence_level"] == "SELF_REPORTED"
@@ -311,6 +325,126 @@ def test_fallback_keeps_unknown_experience_unknown(client, monkeypatch, tmp_path
         assert conn.execute(
             "SELECT experience_years, experience_known FROM workers"
         ).fetchone() == (0, 0)
+
+
+def test_gemini_experience_without_transcript_duration_is_unknown(
+    client, monkeypatch, tmp_path
+):
+    use_gemini(monkeypatch, json.dumps({
+        "trade": "Electrician", "experience_years": 5, "skills": ["Wiring repair"]
+    }))
+
+    response = client.post(
+        "/api/profile/discover",
+        json={**BODY, "transcript": "I repair wiring."},
+    )
+
+    assert response.status_code == 200
+    worker_id = response.json()["worker_id"]
+    assert response.json()["profile"]["experience_years"] is None
+    assert client.get(f"/api/workers/{worker_id}").json()["experience_years"] is None
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        assert conn.execute(
+            "SELECT experience_years, experience_known FROM workers"
+        ).fetchone() == (0, 0)
+
+
+def test_gemini_experience_keeps_transcript_supported_exact_value(
+    client, monkeypatch, tmp_path
+):
+    use_gemini(monkeypatch, json.dumps({
+        "trade": "Electrician", "experience_years": 5, "skills": ["Wiring repair"]
+    }))
+
+    response = client.post(
+        "/api/profile/discover",
+        json={
+            **BODY,
+            "transcript": "I repair wiring and have five years of experience.",
+        },
+    )
+
+    assert response.status_code == 200
+    worker_id = response.json()["worker_id"]
+    assert response.json()["profile"]["experience_years"] == 5
+    assert client.get(f"/api/workers/{worker_id}").json()["experience_years"] == 5
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        assert conn.execute(
+            "SELECT experience_years, experience_known FROM workers"
+        ).fetchone() == (5, 1)
+
+
+def test_gemini_experience_uses_transcript_value_over_model_value(
+    client, monkeypatch, tmp_path
+):
+    use_gemini(monkeypatch, json.dumps({
+        "trade": "Electrician", "experience_years": 5, "skills": ["Wiring repair"]
+    }))
+
+    response = client.post(
+        "/api/profile/discover",
+        json={
+            **BODY,
+            "transcript": "I repair wiring and have three years of experience.",
+        },
+    )
+
+    assert response.status_code == 200
+    worker_id = response.json()["worker_id"]
+    assert response.json()["profile"]["experience_years"] == 3
+    assert client.get(f"/api/workers/{worker_id}").json()["experience_years"] == 3
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        assert conn.execute(
+            "SELECT experience_years, experience_known FROM workers"
+        ).fetchone() == (3, 1)
+
+
+@pytest.mark.parametrize(
+    "duration",
+    [
+        "about five years",
+        "more than five years",
+        "సుమారు ఐదు సంవత్సరాలు",
+        "దాదాపు ఐదు సంవత్సరాలు",
+        "పైగా ఐదు సంవత్సరాలు",
+        "కంటే ఎక్కువ ఐదు సంవత్సరాలు",
+    ],
+)
+def test_gemini_approximate_experience_remains_unknown(
+    client, monkeypatch, tmp_path, duration
+):
+    use_gemini(monkeypatch, json.dumps({
+        "trade": "Electrician", "experience_years": 5, "skills": ["Wiring repair"]
+    }))
+
+    response = client.post(
+        "/api/profile/discover",
+        json={**BODY, "transcript": f"I repair wiring and {duration} of experience."},
+    )
+
+    assert response.status_code == 200
+    worker_id = response.json()["worker_id"]
+    assert response.json()["profile"]["experience_years"] is None
+    assert client.get(f"/api/workers/{worker_id}").json()["experience_years"] is None
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        assert conn.execute(
+            "SELECT experience_years, experience_known FROM workers"
+        ).fetchone() == (0, 0)
+
+
+def test_gemini_experience_supports_exact_telugu_duration(client, monkeypatch):
+    use_gemini(monkeypatch, json.dumps({
+        "trade": "Electrician", "experience_years": 2, "skills": ["Wiring repair"]
+    }))
+
+    response = client.post(
+        "/api/profile/discover",
+        json={**BODY, "transcript": "వైరింగ్ మరమ్మత్తు. ఐదు సంవత్సరాలు పని."},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["profile"]["experience_years"] == 5
+    assert response.json()["profile"]["evidence_level"] == "SELF_REPORTED"
 
 
 def test_fallback_without_supported_skills_still_creates_profile(client, monkeypatch):
@@ -417,7 +551,9 @@ def test_model_cannot_set_evidence_level(client, monkeypatch):
     use_gemini(monkeypatch, json.dumps({
         "trade": "Electrician", "experience_years": 1, "skills": ["Wiring repair"],
         "evidence_level": "VERIFIED"}))
-    data = client.post("/api/profile/discover", json=BODY).json()
+    data = client.post("/api/profile/discover", json={
+        **BODY, "transcript": "I repair wiring."
+    }).json()
     assert data["profile"]["evidence_level"] == "SELF_REPORTED"
 
 
@@ -425,8 +561,69 @@ def test_skills_cleaned_and_deduped(client, monkeypatch):
     use_gemini(monkeypatch, json.dumps({
         "trade": "Electrician", "experience_years": 1,
         "skills": ["  Fan   installation ", "fan installation", "", "Wiring repair"]}))
-    skills = client.post("/api/profile/discover", json=BODY).json()["profile"]["skills"]
+    response = client.post("/api/profile/discover", json={
+        **BODY, "transcript": "I install ceiling fans and repair wiring."
+    })
+    assert response.status_code == 200
+    skills = response.json()["profile"]["skills"]
     assert skills == ["Fan installation", "Wiring repair"]
+
+
+def test_gemini_skills_not_mentioned_in_transcript_are_rejected(client, monkeypatch):
+    use_gemini(monkeypatch, GOOD)
+    transcript = "I am an electrician with five years of experience."
+
+    response = client.post(
+        "/api/profile/discover",
+        json={**BODY, "transcript": transcript},
+    )
+
+    assert response.status_code == 422
+    assert client.get("/api/workers/1").status_code == 404
+
+
+def test_gemini_accepts_skill_explicitly_mentioned_in_english(client, monkeypatch):
+    use_gemini(monkeypatch, json.dumps({
+        "trade": "Electrician", "experience_years": None, "skills": ["Wiring repair"]
+    }))
+
+    response = client.post(
+        "/api/profile/discover",
+        json={**BODY, "transcript": "I repair wiring."},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["profile"]["skills"] == ["Wiring repair"]
+    assert response.json()["profile"]["evidence_level"] == "SELF_REPORTED"
+
+
+def test_gemini_accepts_skill_explicitly_mentioned_in_telugu(client, monkeypatch):
+    use_gemini(monkeypatch, json.dumps({
+        "trade": "Electrician", "experience_years": None, "skills": ["Fan installation"]
+    }))
+
+    response = client.post(
+        "/api/profile/discover",
+        json={**BODY, "transcript": "ఫ్యాన్ అమర్చడం"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["profile"]["skills"] == ["Fan installation"]
+    assert response.json()["profile"]["evidence_level"] == "SELF_REPORTED"
+
+
+def test_gemini_negative_skill_claim_is_rejected_without_saving(client, monkeypatch):
+    use_gemini(monkeypatch, json.dumps({
+        "trade": "Electrician", "experience_years": None, "skills": ["Wiring repair"]
+    }))
+
+    response = client.post(
+        "/api/profile/discover",
+        json={**BODY, "transcript": "I don't repair wiring."},
+    )
+
+    assert response.status_code == 422
+    assert client.get("/api/workers/1").status_code == 404
 
 
 def test_no_skills_is_an_error_and_nothing_saved(client, monkeypatch):
@@ -1475,18 +1672,20 @@ def test_passport_completed_assessment_includes_persisted_evidence(client, tmp_p
     assert data["assessment_summary"]["percentage"] == 75.0
     assert data["assessment_summary"]["completion_date"] == "2026-01-02T00:00:00+00:00"
     assert len(data["assessment_evidence"]["demonstrated_concepts"]) == 1
+    concept = data["assessment_evidence"]["demonstrated_concepts"][0]
+    assert concept["assessment_id"] == assessment_id
+    assert concept["question_id"] == "E03"
     assert len(data["assessment_evidence"]["relevant_feedback"]) == 1
     assert data["assessment_evidence"]["safety"]["safety_critical_misconception"] is True
     assert len(data["assessment_evidence"]["safety"]["concerns"]) == 1
-    assessed_skills = [
-        skill
-        for skill in data["recognized_skills"]
-        if skill["evidence_level"] == "ASSESSED"
-    ]
-    assert assessed_skills
     assert any(
+        concept["concept"] == "supply must be isolated"
+        for concept in data["assessment_evidence"]["demonstrated_concepts"]
+    )
+    assert not any(
         skill["skill_name"] == "Electrical safety"
-        for skill in assessed_skills
+        and skill["evidence_level"] == "ASSESSED"
+        for skill in data["recognized_skills"]
     )
 
 
@@ -1744,6 +1943,8 @@ def insert_completed_assessment_for_job_evidence(
     *,
     total_score,
     demonstrated,
+    safety_flag=0,
+    second_safe_demonstrated_answer=False,
 ):
     with sqlite3.connect(tmp_path / "test.db") as conn:
         cursor = conn.execute(
@@ -1780,17 +1981,64 @@ def insert_completed_assessment_for_job_evidence(
             + ("true" if demonstrated else "false")
             + ',"evidence":null,"rationale":"The answer does not demonstrate isolation"}]}'
         )
+        safety_reason = "Unsafe working practice" if safety_flag else None
+        safety_concerns = (
+            '[{"concern":"Unsafe action","evidence":"power is on"}]'
+            if safety_flag
+            else "[]"
+        )
         conn.execute(
             """
             INSERT INTO assessment_answers (
                 assessment_id, question_id, stage_number, answer_text,
                 answer_source, score, rubric_feedback_json, safety_flag,
                 safety_reason, safety_concerns_json, answered_at
-            ) VALUES (?, 'E03', 1, 'Test answer', 'TEXT', ?, ?, 0,
-                      NULL, '[]', '2026-01-02T00:00:00+00:00')
+            ) VALUES (?, 'E03', 1, 'Test answer', 'TEXT', ?, ?, ?,
+                      ?, ?, '2026-01-02T00:00:00+00:00')
             """,
-            (assessment_id, 4 if demonstrated else 1, feedback),
+            (
+                assessment_id,
+                4 if demonstrated else 1,
+                feedback,
+                safety_flag,
+                safety_reason,
+                safety_concerns,
+            ),
         )
+        if second_safe_demonstrated_answer:
+            conn.execute(
+                """
+                UPDATE questions
+                SET skill_tag = 'Electrical safety'
+                WHERE question_id = 'E04'
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO assessment_questions (
+                    assessment_id, question_id, stage_number, question_order,
+                    selection_reason, selected_at
+                ) VALUES (?, 'E04', 1, 2, 'Safe evidence test',
+                          '2026-01-01T00:00:00+00:00')
+                """,
+                (assessment_id,),
+            )
+            safe_feedback = (
+                '{"feedback":"Safe demonstrated evidence","concept_evaluations":'
+                '[{"concept":"supply must be isolated","demonstrated":true,'
+                '"evidence":"isolate the supply","rationale":"Demonstrated"}]}'
+            )
+            conn.execute(
+                """
+                INSERT INTO assessment_answers (
+                    assessment_id, question_id, stage_number, answer_text,
+                    answer_source, score, rubric_feedback_json, safety_flag,
+                    safety_reason, safety_concerns_json, answered_at
+                ) VALUES (?, 'E04', 1, 'Safe test answer', 'TEXT', 4, ?, 0,
+                          NULL, '[]', '2026-01-02T00:00:00+00:00')
+                """,
+                (assessment_id, safe_feedback),
+            )
         conn.commit()
     return assessment_id
 
@@ -1838,7 +2086,7 @@ def test_job_matching_non_demonstrated_concept_not_assessed(client, tmp_path):
     )
 
 
-def test_demo_verification_success_is_persisted_and_passport_shows_independent(client, tmp_path):
+def test_demo_verification_is_simulated_and_preserves_assessed_skill(client, tmp_path):
     worker_id = insert_assessment_test_worker(tmp_path / "test.db")
     with sqlite3.connect(tmp_path / "test.db") as conn:
         conn.execute(
@@ -1863,6 +2111,7 @@ def test_demo_verification_success_is_persisted_and_passport_shows_independent(c
     assert response.status_code == 200
     data = response.json()
     assert data["outcome"] == "VERIFIED"
+    assert data["verification_status"] == "SIMULATED"
     assert data["demo_assessor_access"] is True
     assert data["assessor_identity_authenticated"] is False
 
@@ -1873,8 +2122,30 @@ def test_demo_verification_success_is_persisted_and_passport_shows_independent(c
         if skill["skill_name"].lower() == "electrical safety"
     ]
     assert electrical
-    assert electrical[0]["evidence_level"] == "INDEPENDENTLY_VERIFIED"
-    assert electrical[0]["source"] == "demo_human_verification"
+    assert all(skill["evidence_level"] == "ASSESSED" for skill in electrical)
+    simulated = passport["simulated_verifications"]
+    assert len(simulated) == 1
+    assert simulated[0] == {
+        "skill_name": "Electrical safety",
+        "outcome": "VERIFIED",
+        "verification_status": "SIMULATED",
+        "verification_id": data["verification_id"],
+        "assessor_identifier": "DEMO-ASSESSOR-001",
+        "evidence": "Observed isolation and voltage testing.",
+        "notes": "Demo assessor record",
+        "verified_at": data["verified_at"],
+        "assessor_identity_authenticated": False,
+    }
+
+    jobs = client.get(f"/api/workers/{worker_id}/jobs").json()["jobs"]
+    matched_electrical = [
+        skill
+        for job in jobs
+        for skill in job["matched_skills"]
+        if skill["skill_name"].lower() == "electrical safety"
+    ]
+    assert matched_electrical
+    assert all(skill["evidence_level"] == "ASSESSED" for skill in matched_electrical)
 
 
 def test_verification_rejects_unknown_worker(client):
@@ -1938,7 +2209,7 @@ def test_verification_rejects_unrelated_skill(client, tmp_path):
     assert response.status_code == 422
 
 
-def test_latest_not_verified_removes_older_independent_status(client, tmp_path):
+def test_latest_not_verified_removes_older_simulated_success_metadata(client, tmp_path):
     worker_id = insert_assessment_test_worker(tmp_path / "test.db")
     with sqlite3.connect(tmp_path / "test.db") as conn:
         conn.execute(
@@ -1979,6 +2250,17 @@ def test_latest_not_verified_removes_older_independent_status(client, tmp_path):
     ]
     assert electrical
     assert electrical[0]["evidence_level"] == "ASSESSED"
+    simulated = [
+        verification
+        for verification in passport.json()["simulated_verifications"]
+        if " ".join(verification["skill_name"].casefold().split())
+        == "electrical safety"
+    ]
+    assert len(simulated) == 1
+    assert simulated[0]["outcome"] == "NOT_VERIFIED"
+    assert simulated[0]["verification_status"] == "SIMULATED"
+    assert simulated[0]["evidence"] == "Latest observation"
+    assert simulated[0]["assessor_identifier"] == "DEMO-ASSESSOR-002"
 
     jobs = client.get(f"/api/workers/{worker_id}/jobs").json()["jobs"]
     electrical_jobs = [
@@ -1988,10 +2270,7 @@ def test_latest_not_verified_removes_older_independent_status(client, tmp_path):
         if skill["skill_name"].lower() == "electrical safety"
     ]
     assert electrical_jobs
-    assert all(
-        skill["evidence_level"] != "INDEPENDENTLY_VERIFIED"
-        for skill in electrical_jobs
-    )
+    assert all(skill["evidence_level"] == "ASSESSED" for skill in electrical_jobs)
 
     with sqlite3.connect(tmp_path / "test.db") as conn:
         historical_outcomes = conn.execute(
@@ -2034,6 +2313,7 @@ def test_verification_skill_normalization_for_case_and_repeated_whitespace(
     )
 
     assert verified.status_code == 200
+    assert verified.json()["verification_status"] == "SIMULATED"
     passport = client.get(f"/api/workers/{worker_id}/passport")
     assert passport.status_code == 200
     electrical = [
@@ -2042,7 +2322,13 @@ def test_verification_skill_normalization_for_case_and_repeated_whitespace(
         if " ".join(skill["skill_name"].lower().split()) == "electrical safety"
     ]
     assert electrical
-    assert electrical[0]["evidence_level"] == "INDEPENDENTLY_VERIFIED"
+    assert electrical[0]["evidence_level"] == "ASSESSED"
+    simulated = passport.json()["simulated_verifications"]
+    assert len(simulated) == 1
+    assert " ".join(simulated[0]["skill_name"].casefold().split()) == "electrical safety"
+    assert simulated[0]["outcome"] == "VERIFIED"
+    assert simulated[0]["verification_status"] == "SIMULATED"
+    assert simulated[0]["assessor_identity_authenticated"] is False
 
 
 def test_verification_audit_history_preserves_records(client, tmp_path):
@@ -2078,6 +2364,28 @@ def test_verification_audit_history_preserves_records(client, tmp_path):
 
     assert first.status_code == 200
     assert second.status_code == 200
+    assert first.json()["verification_status"] == "SIMULATED"
+    assert second.json()["verification_status"] == "SIMULATED"
+    passport = client.get(f"/api/workers/{worker_id}/passport").json()
+    electrical = [
+        skill
+        for skill in passport["recognized_skills"]
+        if skill["skill_name"].lower() == "electrical safety"
+    ]
+    assert electrical
+    assert all(skill["evidence_level"] == "SELF_REPORTED" for skill in electrical)
+    assert len(passport["simulated_verifications"]) == 1
+    assert passport["simulated_verifications"][0]["outcome"] == "NOT_VERIFIED"
+
+    jobs = client.get(f"/api/workers/{worker_id}/jobs").json()["jobs"]
+    matched_electrical = [
+        skill
+        for job in jobs
+        for skill in job["matched_skills"]
+        if skill["skill_name"].lower() == "electrical safety"
+    ]
+    assert matched_electrical
+    assert all(skill["evidence_level"] == "SELF_REPORTED" for skill in matched_electrical)
     with sqlite3.connect(tmp_path / "test.db") as conn:
         records = conn.execute(
             "SELECT outcome FROM verification_records "
@@ -2119,6 +2427,88 @@ def test_job_matching_demonstrated_concept_is_assessed(client, tmp_path):
     assert all(
         skill["evidence_level"] == "ASSESSED"
         for skill in electrical_safety_matches
+    )
+
+
+def test_job_matching_safety_misconception_does_not_assess_skill(client, tmp_path):
+    worker_id = insert_assessment_test_worker(tmp_path / "test.db")
+    insert_completed_assessment_for_job_evidence(
+        tmp_path,
+        worker_id,
+        total_score=18,
+        demonstrated=True,
+        safety_flag=1,
+    )
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        conn.execute(
+            """
+            UPDATE worker_skills
+            SET skill_name = 'Electrical safety',
+                evidence_level = 'SELF_REPORTED'
+            WHERE worker_id = ?
+            """,
+            (worker_id,),
+        )
+        conn.commit()
+
+    response = client.get(f"/api/workers/{worker_id}/jobs")
+
+    assert response.status_code == 200
+    electrical_safety_matches = [
+        skill
+        for job in response.json()["jobs"]
+        for skill in job["matched_skills"]
+        if skill["skill_name"].lower() == "electrical safety"
+    ]
+    assert electrical_safety_matches
+    assert all(
+        skill["evidence_level"] == "SELF_REPORTED"
+        for skill in electrical_safety_matches
+    )
+
+
+def test_safe_answer_for_skill_assesses_it_despite_other_safety_flag(
+    client, tmp_path
+):
+    worker_id = insert_assessment_test_worker(tmp_path / "test.db")
+    insert_completed_assessment_for_job_evidence(
+        tmp_path,
+        worker_id,
+        total_score=18,
+        demonstrated=True,
+        safety_flag=1,
+        second_safe_demonstrated_answer=True,
+    )
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        conn.execute(
+            """
+            UPDATE worker_skills
+            SET skill_name = 'Electrical safety',
+                evidence_level = 'SELF_REPORTED'
+            WHERE worker_id = ?
+            """,
+            (worker_id,),
+        )
+        conn.commit()
+
+    passport_response = client.get(f"/api/workers/{worker_id}/passport")
+    assert passport_response.status_code == 200
+    passport = passport_response.json()
+    assert passport["assessment_evidence"]["safety"]["safety_critical_misconception"]
+    assert passport["assessment_evidence"]["safety"]["concerns"]
+    assert any(
+        skill["skill_name"] == "Electrical safety"
+        and skill["evidence_level"] == "ASSESSED"
+        for skill in passport["recognized_skills"]
+    )
+
+    jobs_response = client.get(f"/api/workers/{worker_id}/jobs")
+    assert jobs_response.status_code == 200
+    assert any(
+        skill["skill_name"] == "Electrical safety"
+        and skill["evidence_level"] == "ASSESSED"
+        for job in jobs_response.json()["jobs"]
+        for skill in job["matched_skills"]
     )
 
 

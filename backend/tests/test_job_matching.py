@@ -2,7 +2,13 @@
 
 import pytest
 
-from jobs.matching import JobListing, load_demo_jobs, match_jobs, normalize_skill_name
+from jobs.matching import (
+    JobListing,
+    canonical_skill_key,
+    load_demo_jobs,
+    match_jobs,
+    normalize_skill_name,
+)
 
 
 @pytest.fixture
@@ -41,6 +47,137 @@ def plumber_job():
 
 def test_normalize_skill_name_is_case_and_whitespace_insensitive():
     assert normalize_skill_name("  Wiring   REPAIR ") == "wiring repair"
+
+
+@pytest.mark.parametrize(
+    ("trade", "alias", "canonical"),
+    [
+        ("Plumber", "pipe connection repair", "Pipe joint repair"),
+        ("Plumber", "  PIPE   CONNECTION REPAIR ", "Pipe joint repair"),
+        ("Electrician", "identify electrical wires", "Wire identification"),
+        ("Electrician", " Identify   Electrical Wires ", "Wire identification"),
+    ],
+)
+def test_configured_aliases_match_demo_job_requirements(trade, alias, canonical):
+    jobs = [
+        job
+        for job in load_demo_jobs()
+        if job.trade == trade and canonical in job.required_skills
+    ]
+
+    matches = match_jobs(
+        trade,
+        [{"skill_name": alias, "evidence_level": "SELF_REPORTED"}],
+        jobs,
+    )
+
+    assert matches
+    for match in matches:
+        assert [skill.skill_name for skill in match.matched_skills] == [canonical]
+        assert all(
+            skill.evidence_level == "SELF_REPORTED"
+            for skill in match.matched_skills
+        )
+
+
+def test_unknown_skill_names_are_not_fuzzy_matched(plumber_job):
+    matches = match_jobs(
+        "Plumber",
+        [{"skill_name": "pipe connection repairs", "evidence_level": "ASSESSED"}],
+        [plumber_job],
+    )
+
+    assert matches[0].match_percentage == 0.0
+    assert matches[0].matched_skills == ()
+    assert matches[0].missing_skills == ("Pipe joint repair", "Leakage")
+    assert canonical_skill_key("  Unlisted   Skill ") == "unlisted skill"
+
+
+def test_job_alias_matches_canonical_worker_skill_and_keeps_job_label():
+    job = JobListing(
+        "TEST-ALIAS-LABEL",
+        "Alias Label Test",
+        "Plumber",
+        "Sample",
+        "Hyderabad",
+        "Sample.",
+        ("pipe connection repair",),
+        (),
+        10000,
+        20000,
+        "Contract",
+    )
+
+    matches = match_jobs(
+        "Plumber",
+        [{"skill_name": "Pipe joint repair", "evidence_level": "ASSESSED"}],
+        [job],
+    )
+    missing = match_jobs("Plumber", [], [job])
+
+    assert matches[0].match_percentage == 100.0
+    assert matches[0].matched_skills[0].skill_name == "pipe connection repair"
+    assert matches[0].matched_skills[0].evidence_level == "ASSESSED"
+    assert missing[0].missing_skills == ("pipe connection repair",)
+
+
+@pytest.mark.parametrize(
+    "evidence_level",
+    ["SELF_REPORTED", "ASSESSED", "INDEPENDENTLY_VERIFIED"],
+)
+def test_alias_matching_preserves_evidence_level(plumber_job, evidence_level):
+    matches = match_jobs(
+        "Plumber",
+        [{"skill_name": "pipe connection repair", "evidence_level": evidence_level}],
+        [plumber_job],
+    )
+
+    assert len(matches[0].matched_skills) == 1
+    assert matches[0].matched_skills[0].skill_name == "Pipe joint repair"
+    assert matches[0].matched_skills[0].evidence_level == evidence_level
+
+
+def test_duplicate_canonical_skills_keep_strongest_evidence_level(plumber_job):
+    matches = match_jobs(
+        "Plumber",
+        [
+            {"skill_name": "Pipe joint repair", "evidence_level": "SELF_REPORTED"},
+            {"skill_name": "pipe connection repair", "evidence_level": "ASSESSED"},
+            {
+                "skill_name": " PIPE   CONNECTION REPAIR ",
+                "evidence_level": "INDEPENDENTLY_VERIFIED",
+            },
+        ],
+        [plumber_job],
+    )
+
+    assert matches[0].matched_skills[0].skill_name == "Pipe joint repair"
+    assert matches[0].matched_skills[0].evidence_level == "INDEPENDENTLY_VERIFIED"
+
+
+def test_skill_aliases_are_not_used_for_location_filtering():
+    job = JobListing(
+        "TEST-LOCATION",
+        "Location Filter Test",
+        "Plumber",
+        "Sample",
+        "Pipe joint repair",
+        "Sample.",
+        ("Pipe joint repair",),
+        (),
+        10000,
+        20000,
+        "Contract",
+    )
+
+    matches = match_jobs(
+        "Plumber",
+        [],
+        [job],
+        location="Pipe connection repair",
+    )
+
+    assert matches == ()
 
 
 def test_electrician_match_percentage_and_missing_skills(electrician_job):
