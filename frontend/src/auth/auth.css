@@ -1,0 +1,269 @@
+.phone-auth {
+  --phone-auth-purple: #5035c9;
+  --phone-auth-purple-dark: #3924a0;
+  --phone-auth-purple-light: #f0edff;
+  --phone-auth-ink: #17152b;
+  --phone-auth-muted: #77758a;
+  --phone-auth-border: #e9e7f0;
+  width: 100%;
+  min-height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 32px 20px;
+  background: #f7f6ff;
+  color: var(--phone-auth-ink);
+  font-family: Inter, "Segoe UI", Arial, sans-serif;
+}
+
+.phone-auth-card {
+  width: min(100%, 440px);
+  padding: 32px;
+  border: 1px solid var(--phone-auth-border);
+  border-radius: 18px;
+  background: #ffffff;
+  box-shadow: 0 18px 50px rgba(23, 21, 43, 0.08);
+}
+
+.phone-auth-heading {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  margin-bottom: 28px;
+}
+
+.phone-auth-mark {
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: var(--phone-auth-purple);
+  color: #ffffff;
+  font-size: 24px;
+  font-weight: 800;
+}
+
+.phone-auth-kicker {
+  margin: 0 0 4px;
+  color: var(--phone-auth-purple);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1.2px;
+}
+
+.phone-auth-heading h2 {
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.25;
+  letter-spacing: -0.4px;
+}
+
+.phone-auth-label {
+  display: block;
+  margin-bottom: 9px;
+  color: var(--phone-auth-ink);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.phone-auth-label span {
+  color: var(--phone-auth-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.phone-auth-phone-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  border: 1px solid var(--phone-auth-border);
+  border-radius: 10px;
+  overflow: hidden;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.phone-auth-phone-row:focus-within {
+  border-color: var(--phone-auth-purple);
+  box-shadow: 0 0 0 3px rgba(80, 53, 201, 0.12);
+}
+
+.phone-auth-country {
+  height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 13px;
+  border-right: 1px solid var(--phone-auth-border);
+  background: #faf9ff;
+  color: var(--phone-auth-ink);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.phone-auth input {
+  width: 100%;
+  height: 48px;
+  border: 0;
+  border-radius: 10px;
+  padding: 0 14px;
+  color: var(--phone-auth-ink);
+  background: #ffffff;
+  font-size: 15px;
+}
+
+.phone-auth input:focus {
+  outline: none;
+}
+
+.phone-auth input::placeholder {
+  color: #aaa8b5;
+}
+
+.phone-auth input:disabled {
+  background: #fafafa;
+  cursor: not-allowed;
+}
+
+.phone-auth-phone-row input {
+  border-radius: 0;
+}
+
+.phone-auth-help,
+.phone-auth-confirmation {
+  margin: 10px 0 18px;
+  color: var(--phone-auth-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.phone-auth-confirmation {
+  margin-top: 0;
+  padding: 11px 12px;
+  border-radius: 8px;
+  background: var(--phone-auth-purple-light);
+  color: var(--phone-auth-ink);
+}
+
+.phone-auth-confirmation strong {
+  color: var(--phone-auth-purple-dark);
+}
+
+.phone-auth-otp {
+  border: 1px solid var(--phone-auth-border) !important;
+  letter-spacing: 0.55em;
+  text-align: center;
+  font-size: 20px !important;
+  font-weight: 800;
+}
+
+.phone-auth-otp:focus {
+  border-color: var(--phone-auth-purple) !important;
+  box-shadow: 0 0 0 3px rgba(80, 53, 201, 0.12);
+}
+
+.phone-auth-message {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.phone-auth-error {
+  border: 1px solid #f1c3c3;
+  background: #fff5f5;
+  color: #9e2f2f;
+}
+
+.phone-auth-success {
+  border: 1px solid #b9dfd5;
+  background: #effaf7;
+  color: #16866b;
+}
+
+.phone-auth-loading {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.phone-auth-primary {
+  width: 100%;
+  min-height: 48px;
+  border: 0;
+  border-radius: 9px;
+  margin-top: 4px;
+  background: var(--phone-auth-purple);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 0.2s, transform 0.2s;
+}
+
+.phone-auth-primary:hover:not(:disabled) {
+  background: var(--phone-auth-purple-dark);
+  transform: translateY(-1px);
+}
+
+.phone-auth-primary:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.phone-auth-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.phone-auth-text-button {
+  border: 0;
+  padding: 4px 0;
+  background: transparent;
+  color: var(--phone-auth-purple);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.phone-auth-text-button:hover:not(:disabled) {
+  color: var(--phone-auth-purple-dark);
+  text-decoration: underline;
+}
+
+.phone-auth-text-button:disabled {
+  color: var(--phone-auth-muted);
+  cursor: not-allowed;
+  opacity: 0.75;
+}
+
+@media (max-width: 480px) {
+  .phone-auth {
+    align-items: start;
+    padding: 16px;
+  }
+
+  .phone-auth-card {
+    padding: 24px 20px;
+    border-radius: 14px;
+  }
+
+  .phone-auth-heading h2 {
+    font-size: 19px;
+  }
+
+  .phone-auth-actions {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
