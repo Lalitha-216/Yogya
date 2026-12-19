@@ -48,6 +48,234 @@
   line-height: 1.6;
 }
 
+.job-posting-panel {
+  margin: 20px 0;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--white);
+}
+
+.job-posting-panel summary {
+  color: var(--purple-dark);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.job-posting-panel > p,
+.job-ranking-explanation {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.job-posting-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.job-posting-form label,
+.job-posting-form fieldset {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.job-posting-form input,
+.job-posting-form select,
+.job-posting-form textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--ink);
+  font: inherit;
+}
+
+.job-posting-form fieldset {
+  grid-template-columns: 1fr;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.job-posting-wide {
+  grid-column: 1 / -1;
+}
+
+.job-posting-times {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.job-posting-check {
+  grid-template-columns: auto 1fr;
+  align-items: center;
+}
+
+.job-posting-check input {
+  width: auto;
+}
+
+.job-posting-form button {
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--purple-dark);
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.job-posting-form button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.job-component-scores {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.job-component-scores span {
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--lavender);
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.job-posted-results {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.job-posted-results h3,
+.job-posted-results h4 {
+  margin: 8px 0;
+}
+
+.job-posted-results li {
+  margin: 8px 0;
+  font-size: 12px;
+}
+
+.job-posted-results p {
+  color: var(--muted);
+}
+
+.wage-guidance {
+  margin: 20px 0;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--white);
+}
+
+.wage-guidance h2 {
+  margin: 0 0 8px;
+  font-size: 17px;
+}
+
+.wage-values {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.wage-values-statutory {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.wage-context-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.wage-context-fields label {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.wage-context-fields select {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--white);
+  color: var(--ink);
+}
+
+.wage-context-fields .wage-designation-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  grid-column: 1 / -1;
+}
+
+.wage-designation-check input {
+  margin-top: 2px;
+}
+
+.wage-scope-notice {
+  padding: 9px 11px;
+  border-left: 3px solid var(--purple);
+  background: var(--lavender);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.wage-values div {
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--lavender);
+}
+
+.wage-values dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.wage-values dd {
+  margin: 4px 0 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.wage-provenance {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.wage-provenance a {
+  color: var(--purple-dark);
+}
+
+.wage-synthetic-notice {
+  padding: 10px;
+  border-radius: 8px;
+  background: #fff3e8;
+  color: #825314;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .jobs-list {
   display: grid;
   gap: 18px;
@@ -251,5 +479,13 @@
 
   .job-details {
     grid-template-columns: 1fr 1fr;
+  }
+
+  .job-posting-form {
+    grid-template-columns: 1fr;
+  }
+
+  .wage-values {
+    grid-template-columns: 1fr;
   }
 }

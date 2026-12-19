@@ -113,6 +113,15 @@ BODY = {
     "selected_trade": "Electrician",
     "transcript": "Nenu five years nunchi electrician ga work chestunnanu.",
 }
+RAMESH_TRANSCRIPT = (
+    "My name is Ramesh Kumar. I am from Vijayawada. I have been working as an "
+    "electrician for around six years. I have experience with household wiring, "
+    "installing switches and lights, identifying electrical wires, replacing "
+    "damaged sockets, and repairing basic electrical connections. I use a tester "
+    "to check electrical supply. Before repairing a circuit, I switch off the "
+    "main power supply and check that the circuit is safe. I have also helped "
+    "with basic electrical panel maintenance."
+)
 
 
 # --- DB path ---------------------------------------------------------------
@@ -215,6 +224,83 @@ def test_get_worker_returns_saved_profile_without_transcript(client, monkeypatch
         assert conn.execute(
             "SELECT raw_transcript FROM workers WHERE id = ?", (wid,)
         ).fetchone() == (transcript,)
+
+
+def test_ramesh_profile_is_normalized_and_persisted_through_worker_and_passport(
+    client, monkeypatch, tmp_path
+):
+    skills = [
+        "household wiring",
+        "switch installation",
+        "lighting installation",
+        "electrical wire identification",
+        "socket replacement",
+        "basic electrical connection repair",
+        "electrical supply testing",
+        "circuit safety check",
+        "panel maintenance",
+        "unmentioned electrical certification",
+    ]
+    fake = use_gemini(monkeypatch, json.dumps({
+        "trade": "Electrician",
+        "experience_years": 6,
+        "skills": skills,
+    }))
+
+    response = client.post(
+        "/api/profile/discover",
+        json={
+            **BODY,
+            "name": "Ramesh Kumar",
+            "location": "Vijayawada",
+            "transcript": RAMESH_TRANSCRIPT,
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    worker_id = data["worker_id"]
+    expected_skills = [
+        "Wiring repair",
+        "Switch installation",
+        "Light installation",
+        "Electrical wire identification",
+        "Socket repair",
+        "Electrical connection repair",
+        "Electrical supply testing",
+        "Electrical safety checks",
+        "Electrical panel maintenance",
+    ]
+    assert data["profile"]["experience_years"] == 6
+    assert data["profile"]["skills"] == expected_skills
+    assert data["profile"]["extraction_source"] == "gemini"
+    assert "explicit numeric estimates" in fake.models.calls[0]["contents"]
+    assert "ambiguous bounds" in fake.models.calls[0]["contents"]
+
+    worker = client.get(f"/api/workers/{worker_id}")
+    assert worker.status_code == 200
+    assert worker.json()["experience_years"] == 6
+    assert [skill["skill_name"] for skill in worker.json()["skills"]] == expected_skills
+
+    passport = client.get(f"/api/workers/{worker_id}/passport")
+    assert passport.status_code == 200
+    passport_data = passport.json()
+    assert passport_data["worker_profile"]["experience"]["years"] == 6
+    assert [
+        skill["skill_name"] for skill in passport_data["recognized_skills"]
+    ] == expected_skills
+
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        assert conn.execute(
+            "SELECT experience_years, experience_known FROM workers WHERE id = ?",
+            (worker_id,),
+        ).fetchone() == (6, 1)
+        assert [
+            row[0] for row in conn.execute(
+                "SELECT skill_name FROM worker_skills WHERE worker_id = ? ORDER BY id",
+                (worker_id,),
+            )
+        ] == expected_skills
 
 
 def test_gemini_503_falls_back_and_persists_profile(client, monkeypatch, tmp_path):
@@ -400,17 +486,56 @@ def test_gemini_experience_uses_transcript_value_over_model_value(
 
 
 @pytest.mark.parametrize(
+    ("duration", "expected_years"),
+    [
+        ("about five years", 5),
+        ("around six years", 6),
+        ("about 6 years", 6),
+        ("approximately 6 years", 6),
+        ("nearly six years", 6),
+        ("roughly five years", 5),
+        ("సుమారు ఐదు సంవత్సరాలు", 5),
+        ("దాదాపు ఐదు సంవత్సరాలు", 5),
+    ],
+)
+def test_gemini_explicit_approximate_experience_is_preserved(
+    client, monkeypatch, tmp_path, duration, expected_years
+):
+    use_gemini(monkeypatch, json.dumps({
+        "trade": "Electrician", "experience_years": 5, "skills": ["Wiring repair"]
+    }))
+
+    response = client.post(
+        "/api/profile/discover",
+        json={**BODY, "transcript": f"I repair wiring and {duration} of experience."},
+    )
+
+    assert response.status_code == 200
+    worker_id = response.json()["worker_id"]
+    assert response.json()["profile"]["experience_years"] == expected_years
+    assert client.get(f"/api/workers/{worker_id}").json()["experience_years"] == expected_years
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        assert conn.execute(
+            "SELECT experience_years, experience_known FROM workers"
+        ).fetchone() == (expected_years, 1)
+
+
+@pytest.mark.parametrize(
     "duration",
     [
-        "about five years",
+        "over five years",
+        "above six years",
+        "at least five years",
         "more than five years",
-        "సుమారు ఐదు సంవత్సరాలు",
-        "దాదాపు ఐదు సంవత్సరాలు",
+        "less than five years",
+        "under six years",
+        "at most five years",
+        "up to five years",
         "పైగా ఐదు సంవత్సరాలు",
         "కంటే ఎక్కువ ఐదు సంవత్సరాలు",
     ],
 )
-def test_gemini_approximate_experience_remains_unknown(
+def test_gemini_ambiguous_experience_bounds_remain_unknown(
     client, monkeypatch, tmp_path, duration
 ):
     use_gemini(monkeypatch, json.dumps({
@@ -520,11 +645,63 @@ def test_rule_based_extraction_recognizes_trade_task_variations(
 
 
 @pytest.mark.parametrize(
+    ("transcript", "expected_skills"),
+    [
+        ("I have experience with household wiring.", {"Wiring repair"}),
+        ("I install switches and lights.", {"Switch installation", "Light installation"}),
+        ("I identify electrical wires.", {"Electrical wire identification"}),
+        ("I replace damaged sockets.", {"Socket repair"}),
+        ("I repair basic electrical connections.", {"Electrical connection repair"}),
+        ("I use a tester to check electrical supply.", {"Electrical supply testing"}),
+        (
+            "I switch off the main power supply and check that the circuit is safe.",
+            {"Electrical safety checks"},
+        ),
+        (
+            "I helped with basic electrical panel maintenance.",
+            {"Electrical panel maintenance"},
+        ),
+    ],
+)
+def test_rule_based_extraction_recognizes_ramesh_task_phrases(
+    transcript, expected_skills
+):
+    experience_years, skills = main.extract_rule_based_profile(
+        transcript, "Electrician"
+    )
+    assert experience_years is None
+    assert set(skills) == expected_skills
+
+
+def test_rule_based_extraction_handles_ramesh_transcript():
+    experience_years, skills = main.extract_rule_based_profile(
+        RAMESH_TRANSCRIPT, "Electrician"
+    )
+    assert experience_years == 6
+    assert set(skills) == {
+        "Wiring repair",
+        "Switch installation",
+        "Light installation",
+        "Electrical wire identification",
+        "Socket repair",
+        "Electrical connection repair",
+        "Electrical supply testing",
+        "Electrical safety checks",
+        "Electrical panel maintenance",
+    }
+
+
+@pytest.mark.parametrize(
     ("trade", "transcript"),
     [
         (
             "Electrician",
             "I read about sockets, wiring diagrams, switches, and circuit breakers.",
+        ),
+        (
+            "Electrician",
+            "I read about electrical panel maintenance, wire identification, "
+            "socket replacement, and electrical safety checks.",
         ),
         (
             "Plumber",
@@ -541,6 +718,18 @@ def test_rule_based_extraction_keeps_positive_mention_after_negation():
         "I don't repair wiring, but I install wiring.",
         "Electrician",
     ) == (None, ["Wiring repair"])
+
+
+@pytest.mark.parametrize(
+    "transcript",
+    [
+        "I don't replace damaged sockets.",
+        "I do not use a tester to check electrical supply.",
+        "I have not helped with basic electrical panel maintenance.",
+    ],
+)
+def test_rule_based_extraction_ignores_negated_ramesh_task_phrases(transcript):
+    assert main.extract_rule_based_profile(transcript, "Electrician") == (None, [])
 
 
 def test_get_unknown_worker_404(client):
@@ -1415,7 +1604,14 @@ def test_stage_next_selects_stage2_and_stage3(client, tmp_path, monkeypatch):
     assert stage3.status_code == 200
     stage3_data = stage3.json()
     assert stage3_data["stage_number"] == 3
-    assert len(stage3_data["questions"]) == 2
+    assert len(stage3_data["questions"]) == 1
+    assert stage3_data["questions"][0]["question_order"] == 5
+
+    repeated_stage3 = client.post(
+        f"/api/assessments/{assessment_id}/stages/next"
+    )
+    assert repeated_stage3.status_code == 200
+    assert len(repeated_stage3.json()["questions"]) == 1
 
 
 def test_stage_advancement_rejected_after_only_one_answer(client, tmp_path, monkeypatch):
@@ -1540,8 +1736,8 @@ def test_complete_and_results_endpoint(client, tmp_path, monkeypatch):
         f"/api/assessments/{assessment_id}/complete"
     )
     assert complete.status_code == 200
-    assert complete.json()["total_score"] == 24
-    assert complete.json()["maximum_score"] == 24
+    assert complete.json()["total_score"] == 20
+    assert complete.json()["maximum_score"] == 20
     assert complete.json()["score_percentage"] == 100.0
 
     results = client.get(
@@ -1579,6 +1775,7 @@ def test_passport_without_assessment_is_valid_and_has_empty_evidence(client, tmp
     assert data["worker_profile"]["worker_id"] == worker_id
     assert data["assessment_summary"]["status"] == "NO_ASSESSMENT"
     assert data["assessment_summary"]["total_score"] is None
+    assert data["assessment_summary"]["maximum_score"] == 20
     assert data["assessment_evidence"]["demonstrated_concepts"] == []
     assert data["assessment_evidence"]["relevant_feedback"] == []
     assert data["assessment_evidence"]["safety"]["concerns"] == []
@@ -1602,7 +1799,28 @@ def test_passport_with_in_progress_assessment_uses_empty_assessment_evidence(
     assert data["assessment_summary"]["assessment_id"] == assessment["assessment_id"]
     assert data["assessment_summary"]["status"] == "IN_PROGRESS"
     assert data["assessment_summary"]["total_score"] is None
+    assert data["assessment_summary"]["maximum_score"] == 20
     assert data["assessment_evidence"]["demonstrated_concepts"] == []
+
+
+def test_passport_preserves_legacy_in_progress_maximum_score(client, tmp_path):
+    worker_id = insert_assessment_test_worker(tmp_path / "test.db")
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        conn.execute(
+            """
+            INSERT INTO assessments (
+                worker_id, trade, language, status, current_stage, max_score,
+                safety_flags_json, started_at
+            ) VALUES (?, 'Electrician', 'en', 'IN_PROGRESS', 1, 24, '[]',
+                      '2026-01-01T00:00:00+00:00')
+            """,
+            (worker_id,),
+        )
+
+    response = client.get(f"/api/workers/{worker_id}/passport")
+
+    assert response.status_code == 200
+    assert response.json()["assessment_summary"]["maximum_score"] == 24
 
 
 def test_passport_completed_assessment_includes_persisted_evidence(client, tmp_path):
@@ -1935,6 +2153,100 @@ def test_worker_jobs_preserve_evidence_and_preferred_skills(client, tmp_path):
         skill["evidence_level"] != "INDEPENDENTLY_VERIFIED"
         for skill in matched
     )
+
+
+def test_job_posting_and_worker_ranking_api(client, tmp_path):
+    worker_id = insert_assessment_test_worker(tmp_path / "test.db")
+    with sqlite3.connect(tmp_path / "test.db") as conn:
+        conn.execute(
+            """
+            UPDATE worker_skills
+            SET skill_name = 'Electrical safety',
+                evidence_level = 'ASSESSED'
+            WHERE worker_id = ?
+            """,
+            (worker_id,),
+        )
+
+    created = client.post(
+        "/api/jobs",
+        json={
+            "job_title": "Electrical maintenance technician",
+            "trade": "Electrician",
+            "employer_name": "Test employer",
+            "location": "Bengaluru",
+            "description": "Routine electrical maintenance.",
+            "required_skills": ["Electrical safety"],
+            "preferred_skills": [],
+            "salary_min": 20000,
+            "salary_max": 30000,
+            "job_type": "Full-time",
+            "latitude": 12.9716,
+            "longitude": 77.5946,
+            "schedule": [
+                {"day": "monday", "start": "09:00", "end": "17:00"}
+            ],
+        },
+    )
+
+    assert created.status_code == 200
+    job = created.json()["job"]
+    assert job["job_id"].startswith("POSTED-")
+    assert job["safety_critical"] is True
+
+    response = client.get(f"/api/jobs/{job['job_id']}/workers")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["job_id"] == job["job_id"]
+    assert [worker["worker_id"] for worker in data["workers"]] == [worker_id]
+    ranked_worker = data["workers"][0]
+    assert ranked_worker["match_percentage"] == 100.0
+    assert ranked_worker["component_scores"] == {
+        "skill": 100.0,
+        "distance": None,
+        "rating": None,
+        "availability": None,
+    }
+    assert ranked_worker["missing_components"] == [
+        "distance",
+        "rating",
+        "availability",
+    ]
+    assert "Missing components" in ranked_worker["explanation"]
+
+
+def test_safety_failed_worker_is_excluded_from_posted_safety_critical_job(
+    client, tmp_path
+):
+    worker_id = insert_assessment_test_worker(tmp_path / "test.db")
+    insert_completed_assessment_for_job_evidence(
+        tmp_path,
+        worker_id,
+        total_score=12,
+        demonstrated=False,
+        safety_flag=1,
+    )
+    created = client.post(
+        "/api/jobs",
+        json={
+            "job_title": "Electrical repair",
+            "trade": "Electrician",
+            "employer_name": "Test employer",
+            "location": "Hyderabad",
+            "description": "Safety-critical electrical repair.",
+            "required_skills": ["Electrical safety"],
+            "safety_critical": True,
+        },
+    )
+    assert created.status_code == 200
+
+    job_id = created.json()["job"]["job_id"]
+    response = client.get(f"/api/jobs/{job_id}/workers")
+
+    assert response.status_code == 200
+    assert response.json()["workers"] == []
+    assert response.json()["excluded_safety_critical_worker_count"] == 1
 
 
 def insert_completed_assessment_for_job_evidence(

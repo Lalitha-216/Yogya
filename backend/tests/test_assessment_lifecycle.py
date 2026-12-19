@@ -495,14 +495,14 @@ def test_repeated_stage1_advancement_is_safely_handled(lifecycle):
     assert repeated.stage_number == 2
 
 
-def test_complete_requires_exactly_six_answers(lifecycle):
+def test_complete_requires_stage_three_before_accepting_answers(lifecycle):
     started, _ = create_started_lifecycle(lifecycle)
 
     with pytest.raises(LifecycleValidationError, match="requires Stage 3"):
         lifecycle.complete_assessment(started.assessment.id)
 
 
-def test_stage3_advancement_before_assignment_recovers_exactly_two_questions(lifecycle):
+def test_stage3_advancement_before_assignment_recovers_one_question(lifecycle):
     started, repository = create_started_lifecycle(lifecycle)
     answer_stage(lifecycle, started.assessment.id, 1, [4, 4])
     lifecycle.advance_stage(started.assessment.id)
@@ -513,15 +513,15 @@ def test_stage3_advancement_before_assignment_recovers_exactly_two_questions(lif
 
     assert recovered.recovered_assignment is True
     assert recovered.stage_number == 3
-    assert len(recovered.questions) == 2
+    assert len(recovered.questions) == 1
     progress = lifecycle.get_progress(started.assessment.id)
     stage3 = [
         item
         for item in progress.assignments
         if item.stage_number == 3
     ]
-    assert len(stage3) == 2
-    assert [item.question_order for item in stage3] == [5, 6]
+    assert len(stage3) == 1
+    assert [item.question_order for item in stage3] == [5]
 
 
 def test_stage3_recovery_is_idempotent(lifecycle):
@@ -541,10 +541,10 @@ def test_stage3_recovery_is_idempotent(lifecycle):
         item
         for item in progress.assignments
         if item.stage_number == 3
-    ]) == 2
+    ]) == 1
 
 
-def test_invalid_partial_stage3_assignment_is_rejected(lifecycle):
+def test_extra_stage3_assignment_is_rejected(lifecycle):
     started, repository = create_started_lifecycle(lifecycle)
     answer_stage(lifecycle, started.assessment.id, 1, [4, 4])
     lifecycle.advance_stage(started.assessment.id)
@@ -555,12 +555,23 @@ def test_invalid_partial_stage3_assignment_is_rejected(lifecycle):
         "E09",
         3,
         5,
-        "Invalid partial Stage 3",
+        "Valid Stage 3 assignment",
     )
+    with main.db() as connection:
+        connection.execute(
+            """
+            INSERT INTO assessment_questions (
+                assessment_id, question_id, stage_number, question_order,
+                selection_reason, selected_at
+            ) VALUES (?, 'E10', 3, 6, 'Extra Stage 3 assignment',
+                      '2026-01-01T00:00:00+00:00')
+            """,
+            (started.assessment.id,),
+        )
 
     with pytest.raises(
         LifecycleValidationError,
-        match="invalid partial assignment state",
+        match="too many assignments",
     ):
         lifecycle.advance_stage(started.assessment.id)
 
@@ -571,7 +582,7 @@ def setup_completed_assessment(lifecycle):
     lifecycle.advance_stage(started.assessment.id)
     answer_stage(lifecycle, started.assessment.id, 2, [4, 4])
     lifecycle.advance_stage(started.assessment.id)
-    answer_stage(lifecycle, started.assessment.id, 3, [4, 3])
+    answer_stage(lifecycle, started.assessment.id, 3, [4])
     return started
 
 
@@ -581,9 +592,9 @@ def test_correct_final_score_and_percentage_persisted(lifecycle):
     result = lifecycle.complete_assessment(started.assessment.id)
 
     assert result.status == "COMPLETED"
-    assert result.total_score == 23
-    assert result.maximum_score == 24
-    assert result.score_percentage == pytest.approx(95.83)
+    assert result.total_score == 20
+    assert result.maximum_score == 20
+    assert result.score_percentage == pytest.approx(100.0)
 
 
 def test_tampered_same_trade_stage1_assignment_is_rejected_before_completion(lifecycle):
@@ -834,7 +845,7 @@ def test_safety_summary_does_not_affect_numeric_score(lifecycle):
 
     result = lifecycle.complete_assessment(started.assessment.id)
 
-    assert result.total_score == 24
+    assert result.total_score == 20
     assert result.score_percentage == 100.0
     assert result.safety_flags["safety_critical_misconception"] is True
 
@@ -846,7 +857,7 @@ def test_completed_result_retrieval(lifecycle):
     result = lifecycle.get_result(started.assessment.id)
 
     assert result.status == "COMPLETED"
-    assert result.total_score == 23
+    assert result.total_score == 20
 
 
 def test_persistence_failure_does_not_complete_assessment(lifecycle):

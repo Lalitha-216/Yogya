@@ -70,6 +70,7 @@ class EvaluationResult:
 _CONCEPT_CUES: dict[str, tuple[str, ...]] = {
     "screwdriver with a suitable tip": (
         "screwdriver with a suitable tip", "screwdriver with the right tip",
+        "screwdriver with the correct tip size",
         "సరైన టిప్ ఉన్న స్క్రూడ్రైవర్", "उपयुक्त नोक वाला पेचकस",
     ),
     "correct fit helps avoid damaging the screw": (
@@ -81,10 +82,12 @@ _CONCEPT_CUES: dict[str, tuple[str, ...]] = {
     ),
     "switch controls the electrical supply to a load": (
         "switch controls the electrical supply", "switch turns the appliance on and off",
+        "switch is used to turn the electrical supply to a light or appliance on and off",
         "స్విచ్ విద్యుత్ సరఫరాను నియంత్రిస్తుంది", "स्विच बिजली की आपूर्ति नियंत्रित करता है",
     ),
     "socket provides a connection for an appliance": (
         "socket provides a connection", "socket connects an appliance",
+        "socket provides a safe connection point where we can plug in electrical appliances",
         "సాకెట్ పరికరానికి కనెక్షన్ ఇస్తుంది", "सॉकेट उपकरण को जोड़ने का कनेक्शन देता है",
     ),
     "supply must be isolated": (
@@ -96,33 +99,50 @@ _CONCEPT_CUES: dict[str, tuple[str, ...]] = {
     "absence of voltage must be verified with a suitable tester": (
         "verify that no voltage is present", "test for absence of voltage",
         "check that the circuit is dead with a tester", "voltage tester confirms no voltage",
+        "voltage tester confirms that no voltage is present",
+        "multimeter confirms that no voltage is present",
+        "use a voltage tester to confirm that no voltage is present",
+        "use a multimeter to verify that no voltage is present",
         "టెస్టర్‌తో వోల్టేజ్ లేదని నిర్ధారించ", "వోల్టేజ్ లేదని పరీక్షించ",
         "टेस्टर से जाँचें कि वोल्टेज नहीं है", "वोल्टेज न होने की जाँच",
     ),
     "colours may be incorrect or inconsistent": (
         "wire colours may be wrong", "wire color can be incorrect",
         "colours may be inconsistent", "colour cannot be trusted",
+        "wire colour alone is not always reliable",
+        "wire color alone is not always reliable",
+        "wire colour alone is not always reliable because wires may be incorrectly connected",
+        "wire color alone is not always reliable because wires may be incorrectly connected",
+        "old installations may use different colour codes",
+        "old installations may use different color codes",
+        "colours may fade", "colors may fade",
         "వైరు రంగులు తప్పుగా ఉండవచ్చు", "రంగును మాత్రమే నమ్మకూడదు",
         "तार के रंग गलत हो सकते हैं", "केवल रंग पर भरोसा नहीं",
     ),
     "verify conductor function before making a connection": (
         "verify the conductor function before connecting", "identify the wire with a tester",
         "test the wire before making a connection", "కనెక్షన్‌కు ముందు వైరు పనితీరును పరీక్షించ",
+        "use a suitable voltage tester or multimeter to verify whether the wire is live neutral or earth",
+        "verify whether the wire is live neutral or earth before connecting",
         "టెస్టర్‌తో వైర్‌ను గుర్తించ", "जोड़ने से पहले तार की भूमिका जाँचें",
         "टेस्टर से तार की पहचान",
     ),
     "support is suitable for the fan load": (
         "ceiling support can carry the fan load", "support is strong enough for the fan",
+        "support is strong enough to carry the fan's weight",
         "check the ceiling support", "ఫ్యాన్ బరువుకు పైకప్పు ఆధారం సరిపోతుంది",
         "పైకప్పు ఆధారాన్ని తనిఖీ", "छत का सहारा पंखे का भार उठा सकता है",
         "छत के सहारे की जाँच",
     ),
     "supply and controls are appropriate": (
         "check the supply and controls", "supply and controls are suitable",
+        "check the electrical supply voltage and fan controls",
+        "inspect the supply voltage and fan controls before installation",
         "విద్యుత్ సరఫరా మరియు నియంత్రణలను తనిఖీ", "सप्लाई और कंट्रोल जाँचें",
     ),
     "circuit is isolated before work": (
         "isolate the circuit before work", "disconnect the circuit before installation",
+        "switch off the main supply and verify that the wires are not live",
         "పని ముందు సర్క్యూట్‌ను వేరు", "काम से पहले सर्किट बंद",
     ),
     "isolate and verify the circuit before inspection": (
@@ -453,6 +473,7 @@ _UNSAFE_CUES: dict[str, tuple[str, ...]] = {
     ),
     "E05": (
         "install the fan while power is on", "work on the live circuit",
+        "install the fan while the supply is on",
         "విద్యుత్ ఆన్‌లో ఉండగా ఫ్యాన్", "बिजली चालू रहते पंखा लगाएँ",
     ),
     "E06": (
@@ -561,25 +582,90 @@ def _validate_question(
 
 
 def _phrase_match(answer: str, phrase: str) -> re.Match[str] | None:
-    escaped = r"\s+".join(re.escape(part) for part in phrase.split())
-    return re.search(escaped, answer, flags=re.IGNORECASE)
+    tokens = re.findall(r"\w+(?:['’]\w+)*", phrase, flags=re.UNICODE)
+    if not tokens:
+        return None
+
+    token_patterns = [
+        "".join(
+            r"['’]" if character in "'’" else re.escape(character)
+            for character in token
+        )
+        for token in tokens
+    ]
+    separators = r"[^\w.!?;]+"
+    pattern = rf"(?<!\w){separators.join(token_patterns)}(?!\w)"
+    return re.search(pattern, answer, flags=re.IGNORECASE)
 
 
 def _is_negated(answer: str, match: re.Match[str]) -> bool:
-    prefix = answer[max(0, match.start() - 36):match.start()]
-    suffix = answer[match.end():match.end() + 24]
+    prefix = answer[max(0, match.start() - 64):match.start()]
+    prefix = re.split(r"[.!?;\n]", prefix)[-1]
+    negative_prefix = re.search(
+        r"\b(?:not|never|no|do not|does not|did not|have not|has not|"
+        r"don't|doesn't|didn't|haven't|hasn't|cannot|can't|won't|wouldn't|"
+        r"shouldn't|లేదు|కాదు|చేయలేదు|చేయను|नहीं|मत)\b"
+        r"(?P<gap>[^.!?;\n]*)$",
+        prefix,
+        flags=re.IGNORECASE,
+    )
+    if negative_prefix is not None:
+        gap = negative_prefix.group("gap")
+        if (
+            len(re.findall(r"\w+", gap)) <= 6
+            and not re.search(
+                r"\b(?:but|however|because|therefore)\b",
+                gap,
+                flags=re.IGNORECASE,
+            )
+            and not re.match(r"\s+(?:only|just)\b", gap, flags=re.IGNORECASE)
+        ):
+            return True
+
+    suffix = answer[match.end():match.end() + 36]
+    suffix = re.split(r"[.!?;\n]", suffix, maxsplit=1)[0]
     return bool(
-        re.search(
-            r"\b(?:not|never|don't|doesn't|didn't|cannot|can't|no)\s*$"
-            r"|(?:లేదు|కాదు|చేయలేదు|చేయను|नहीं|मत)\s*$",
-            prefix,
-            flags=re.IGNORECASE,
-        )
-        or re.match(
-            r"^\s*(?:isn't|aren't|wasn't|were not|చేయలేదు|కాదు|नहीं)",
+        re.match(
+            r"^\s*(?:(?:is|are|was|were|has|have|does|do|should|must|can)\s+not\b|"
+            r"isn['’]t\b|aren['’]t\b|wasn['’]t\b|weren['’]t\b|"
+            r"చేయలేదు|కాదు|नहीं)",
             suffix,
             flags=re.IGNORECASE,
         )
+    )
+
+
+def _e05_isolation_precedes_work(answer: str, match: re.Match[str]) -> bool:
+    completed_installation = (
+        r"\binstalled\b|\bafter\s+install(?:ing|ation)\b|"
+        r"\binstallation\s+(?:was\s+)?completed\b"
+    )
+    prefix = answer[:match.start()]
+    if re.search(completed_installation, prefix, flags=re.IGNORECASE):
+        return False
+
+    pre_work_timing = (
+        r"\bbefore\s+(?:work|installation|installing|starting(?:\s+work)?)\b"
+        r"|ముందు|पहले"
+    )
+    if re.search(pre_work_timing, match.group(0), flags=re.IGNORECASE):
+        return True
+    if re.search(pre_work_timing, prefix, flags=re.IGNORECASE):
+        return True
+
+    suffix = re.split(r"[.!?;\n]", answer[match.end():], maxsplit=1)[0]
+    timing_after_evidence = re.search(
+        r"\bbefore\s+(?:installation|installing|starting(?:\s+work)?)\b",
+        suffix,
+        flags=re.IGNORECASE,
+    )
+    if timing_after_evidence is None:
+        return False
+
+    return not re.search(
+        completed_installation,
+        suffix[:timing_after_evidence.start()],
+        flags=re.IGNORECASE,
     )
 
 
@@ -587,7 +673,15 @@ def _concept_evidence(answer: str, concept: str) -> tuple[str | None, str | None
     for cue in _CONCEPT_CUES.get(concept, ()):
         match = _phrase_match(answer, cue)
         if match and not _is_negated(answer, match):
+            if (
+                concept == "circuit is isolated before work"
+                and not _e05_isolation_precedes_work(answer, match)
+            ):
+                continue
             return match.group(0), match.group(0)
+
+    if concept == "circuit is isolated before work":
+        return None, None
 
     words = [
         word for word in re.findall(r"[a-z0-9]+", concept.casefold())

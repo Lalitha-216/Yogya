@@ -441,12 +441,241 @@ def _add_supabase_user_id(connection: sqlite3.Connection) -> None:
         )
 
 
+def _update_assessment_score_scale(connection: sqlite3.Connection) -> None:
+    """Allow new 20-point assessments while retaining existing 24-point results."""
+    in_progress_count = connection.execute(
+        "SELECT COUNT(*) FROM assessments WHERE status = 'IN_PROGRESS'"
+    ).fetchone()[0]
+    if in_progress_count:
+        raise sqlite3.IntegrityError(
+            "Cannot migrate while an assessment is IN_PROGRESS; finish or explicitly "
+            "abandon active assessments before applying the five-question format."
+        )
+
+    json_checks = _supports_json_valid(connection)
+    sequences = dict(
+        connection.execute(
+            """
+            SELECT name, seq
+            FROM sqlite_sequence
+            WHERE name IN (
+                'assessments',
+                'assessment_questions',
+                'assessment_answers'
+            )
+            """
+        ).fetchall()
+    )
+
+    def json_check(column: str) -> str:
+        return f"CHECK (json_valid({column}))" if json_checks else ""
+
+    connection.execute(
+        "CREATE TEMP TABLE assessment_v6_assessments AS "
+        "SELECT * FROM assessments"
+    )
+    connection.execute(
+        "CREATE TEMP TABLE assessment_v6_questions AS "
+        "SELECT * FROM assessment_questions"
+    )
+    connection.execute(
+        "CREATE TEMP TABLE assessment_v6_answers AS "
+        "SELECT * FROM assessment_answers"
+    )
+    connection.execute("DROP TABLE assessment_answers")
+    connection.execute("DROP TABLE assessment_questions")
+    connection.execute("DROP TABLE assessments")
+    connection.execute(
+        f"""
+        CREATE TABLE assessments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            worker_id INTEGER NOT NULL,
+            trade TEXT NOT NULL CHECK (trade IN ('Electrician', 'Plumber')),
+            language TEXT NOT NULL CHECK (language IN ('en', 'te', 'hi')),
+            status TEXT NOT NULL
+                CHECK (status IN ('IN_PROGRESS', 'COMPLETED', 'ABANDONED')),
+            current_stage INTEGER NOT NULL
+                CHECK (typeof(current_stage) = 'integer' AND current_stage BETWEEN 1 AND 3),
+            total_score INTEGER
+                CHECK (
+                    total_score IS NULL
+                    OR (
+                        typeof(total_score) = 'integer'
+                        AND total_score BETWEEN 0 AND max_score
+                    )
+                ),
+            max_score INTEGER NOT NULL DEFAULT 20
+                CHECK (
+                    typeof(max_score) = 'integer'
+                    AND max_score IN (20, 24)
+                ),
+            score_percentage REAL
+                CHECK (
+                    score_percentage IS NULL
+                    OR (
+                        typeof(score_percentage) IN ('integer', 'real')
+                        AND score_percentage BETWEEN 0 AND 100
+                    )
+                ),
+            safety_flags_json TEXT NOT NULL
+                {json_check("safety_flags_json")},
+            started_at TEXT NOT NULL,
+            completed_at TEXT,
+            CHECK (
+                (
+                    status = 'COMPLETED'
+                    AND total_score IS NOT NULL
+                    AND score_percentage IS NOT NULL
+                    AND completed_at IS NOT NULL
+                )
+                OR
+                (
+                    status IN ('IN_PROGRESS', 'ABANDONED')
+                    AND total_score IS NULL
+                    AND score_percentage IS NULL
+                    AND completed_at IS NULL
+                )
+            ),
+            FOREIGN KEY (worker_id) REFERENCES workers (id) ON DELETE RESTRICT
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE assessment_questions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            assessment_id INTEGER NOT NULL,
+            question_id TEXT NOT NULL,
+            stage_number INTEGER NOT NULL
+                CHECK (typeof(stage_number) = 'integer' AND stage_number BETWEEN 1 AND 3),
+            question_order INTEGER NOT NULL
+                CHECK (typeof(question_order) = 'integer' AND question_order BETWEEN 1 AND 6),
+            selection_reason TEXT NOT NULL CHECK (length(trim(selection_reason)) > 0),
+            selected_at TEXT NOT NULL,
+            UNIQUE (assessment_id, question_id),
+            UNIQUE (assessment_id, question_order),
+            FOREIGN KEY (assessment_id)
+                REFERENCES assessments (id) ON DELETE RESTRICT,
+            FOREIGN KEY (question_id)
+                REFERENCES questions (question_id) ON DELETE RESTRICT
+        )
+        """
+    )
+    connection.execute(
+        f"""
+        CREATE TABLE assessment_answers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            assessment_id INTEGER NOT NULL,
+            question_id TEXT NOT NULL,
+            stage_number INTEGER NOT NULL
+                CHECK (typeof(stage_number) = 'integer' AND stage_number BETWEEN 1 AND 3),
+            answer_text TEXT NOT NULL CHECK (length(trim(answer_text)) > 0),
+            answer_source TEXT NOT NULL CHECK (answer_source IN ('VOICE', 'TEXT')),
+            score INTEGER NOT NULL
+                CHECK (typeof(score) = 'integer' AND score BETWEEN 0 AND 4),
+            rubric_feedback_json TEXT NOT NULL
+                {json_check("rubric_feedback_json")},
+            safety_flag INTEGER NOT NULL
+                CHECK (typeof(safety_flag) = 'integer' AND safety_flag IN (0, 1)),
+            safety_reason TEXT,
+            safety_concerns_json TEXT NOT NULL
+                {json_check("safety_concerns_json")},
+            answered_at TEXT NOT NULL,
+            UNIQUE (assessment_id, question_id),
+            FOREIGN KEY (assessment_id)
+                REFERENCES assessments (id) ON DELETE RESTRICT,
+            FOREIGN KEY (question_id)
+                REFERENCES questions (question_id) ON DELETE RESTRICT,
+            FOREIGN KEY (assessment_id, question_id)
+                REFERENCES assessment_questions (assessment_id, question_id)
+                ON DELETE RESTRICT
+        )
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO assessments (
+            id, worker_id, trade, language, status, current_stage, total_score,
+            max_score, score_percentage, safety_flags_json, started_at, completed_at
+        )
+        SELECT id, worker_id, trade, language, status, current_stage, total_score,
+               max_score, score_percentage, safety_flags_json, started_at, completed_at
+        FROM assessment_v6_assessments
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO assessment_questions (
+            id, assessment_id, question_id, stage_number, question_order,
+            selection_reason, selected_at
+        )
+        SELECT id, assessment_id, question_id, stage_number, question_order,
+               selection_reason, selected_at
+        FROM assessment_v6_questions
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO assessment_answers (
+            id, assessment_id, question_id, stage_number, answer_text,
+            answer_source, score, rubric_feedback_json, safety_flag,
+            safety_reason, safety_concerns_json, answered_at
+        )
+        SELECT id, assessment_id, question_id, stage_number, answer_text,
+               answer_source, score, rubric_feedback_json, safety_flag,
+               safety_reason, safety_concerns_json, answered_at
+        FROM assessment_v6_answers
+        """
+    )
+    connection.execute(
+        """
+        CREATE INDEX idx_assessments_worker_history
+        ON assessments (worker_id, started_at)
+        """
+    )
+    connection.execute(
+        """
+        CREATE INDEX idx_assessment_questions_ordered
+        ON assessment_questions (assessment_id, stage_number, question_order)
+        """
+    )
+    connection.execute(
+        """
+        CREATE INDEX idx_assessment_answers_stage
+        ON assessment_answers (assessment_id, stage_number)
+        """
+    )
+    for table_name, previous_sequence in sequences.items():
+        current_sequence = connection.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name = ?",
+            (table_name,),
+        ).fetchone()
+        if current_sequence is None:
+            connection.execute(
+                "INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)",
+                (table_name, previous_sequence),
+            )
+        elif current_sequence[0] < previous_sequence:
+            connection.execute(
+                "UPDATE sqlite_sequence SET seq = ? WHERE name = ?",
+                (previous_sequence, table_name),
+            )
+    connection.execute("DROP TABLE assessment_v6_answers")
+    connection.execute("DROP TABLE assessment_v6_questions")
+    connection.execute("DROP TABLE assessment_v6_assessments")
+    if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        raise sqlite3.IntegrityError(
+            "Assessment score migration created invalid foreign-key references."
+        )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "create_assessment_schema", _create_assessment_schema),
     Migration(2, "seed_assessment_question_bank", _seed_question_bank),
     Migration(3, "create_verification_records", _create_verification_records_schema),
     Migration(4, "add_profile_discovery_metadata", _add_profile_discovery_metadata),
     Migration(5, "add_supabase_user_id", _add_supabase_user_id),
+    Migration(6, "update_assessment_score_scale", _update_assessment_score_scale),
 )
 
 

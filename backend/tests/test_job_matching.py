@@ -5,9 +5,11 @@ import pytest
 from jobs.matching import (
     JobListing,
     canonical_skill_key,
+    haversine_distance_km,
     load_demo_jobs,
     match_jobs,
     normalize_skill_name,
+    rank_workers_for_job,
 )
 
 
@@ -42,6 +44,27 @@ def plumber_job():
         salary_min=18000,
         salary_max=28000,
         job_type="Full-time",
+    )
+
+
+@pytest.fixture
+def weighted_job():
+    return JobListing(
+        job_id="WEIGHTED-E-1",
+        job_title="Weighted Match Test",
+        trade="Electrician",
+        employer_name="Sample",
+        location="Test City",
+        description="Test listing.",
+        required_skills=("Electrical safety", "Wiring repair"),
+        preferred_skills=(),
+        salary_min=None,
+        salary_max=None,
+        job_type="Full-time",
+        latitude=0.0,
+        longitude=0.0,
+        schedule=({"day": "monday", "start": "09:00", "end": "17:00"},),
+        safety_critical=True,
     )
 
 
@@ -306,6 +329,187 @@ def test_sorting_is_descending_with_job_id_tiebreaker():
     )
 
     assert [match.listing.job_id for match in matches] == ["TEST-H", "TEST-L"]
+
+
+def test_haversine_distance_uses_great_circle_distance():
+    distance = haversine_distance_km(0.0, 0.0, 0.0, 1.0)
+
+    assert 111.1 < distance < 111.3
+
+
+def test_distance_ranking_uses_coordinates_when_available(weighted_job):
+    skills = [{"skill_name": "Electrical safety", "evidence_level": "ASSESSED"}]
+    matches = [
+        match_jobs(
+            "Electrician",
+            skills,
+            [weighted_job],
+            worker_factors={"latitude": 0.0, "longitude": 0.0},
+        )[0],
+        match_jobs(
+            "Electrician",
+            skills,
+            [weighted_job],
+            worker_factors={"latitude": 0.0, "longitude": 1.0},
+        )[0],
+    ]
+
+    assert matches[0].component_scores["distance"] == 100.0
+    assert matches[1].component_scores["distance"] == 0.0
+    assert matches[0].match_percentage > matches[1].match_percentage
+
+
+def test_rating_ranking_normalizes_one_to_five_stars(weighted_job):
+    skills = [{"skill_name": "Electrical safety", "evidence_level": "ASSESSED"}]
+    low = match_jobs(
+        "Electrician",
+        skills,
+        [weighted_job],
+        worker_factors={"rating": 1.0},
+    )[0]
+    high = match_jobs(
+        "Electrician",
+        skills,
+        [weighted_job],
+        worker_factors={"rating": 5.0},
+    )[0]
+
+    assert low.component_scores["rating"] == 0.0
+    assert high.component_scores["rating"] == 100.0
+    assert high.match_percentage > low.match_percentage
+
+
+def test_availability_is_checked_against_every_requested_job_window(weighted_job):
+    skills = [{"skill_name": "Electrical safety", "evidence_level": "ASSESSED"}]
+    available = match_jobs(
+        "Electrician",
+        skills,
+        [weighted_job],
+        worker_factors={
+            "availability": [
+                {"day": "Monday", "start": "08:00", "end": "18:00"}
+            ]
+        },
+    )[0]
+    unavailable = match_jobs(
+        "Electrician",
+        skills,
+        [weighted_job],
+        worker_factors={
+            "availability": [
+                {"day": "Tuesday", "start": "08:00", "end": "18:00"}
+            ]
+        },
+    )[0]
+
+    assert available.component_scores["availability"] == 100.0
+    assert unavailable.component_scores["availability"] == 0.0
+    assert available.match_percentage > unavailable.match_percentage
+
+
+def test_combined_ranking_uses_configured_component_weights(weighted_job):
+    result = match_jobs(
+        "Electrician",
+        [{"skill_name": "Electrical safety", "evidence_level": "ASSESSED"}],
+        [weighted_job],
+        worker_factors={
+            "latitude": 0.0,
+            "longitude": 0.0,
+            "rating": 5.0,
+            "availability": [
+                {"day": "Monday", "start": "09:00", "end": "17:00"}
+            ],
+        },
+    )[0]
+
+    assert result.component_scores == {
+        "skill": 50.0,
+        "distance": 100.0,
+        "rating": 100.0,
+        "availability": 100.0,
+    }
+    assert result.match_percentage == 80.0
+    assert result.effective_weights == {
+        "skill": 0.4,
+        "distance": 0.25,
+        "rating": 0.2,
+        "availability": 0.15,
+    }
+    assert "Score 80.00/100" in result.explanation
+
+
+def test_missing_factors_are_null_and_remaining_weights_are_normalized(weighted_job):
+    result = match_jobs(
+        "Electrician",
+        [{"skill_name": "Electrical safety", "evidence_level": "ASSESSED"}],
+        [weighted_job],
+    )[0]
+
+    assert result.component_scores == {
+        "skill": 50.0,
+        "distance": None,
+        "rating": None,
+        "availability": None,
+    }
+    assert result.match_percentage == 50.0
+    assert result.effective_weights == {"skill": 1.0}
+    assert result.missing_components == ("distance", "rating", "availability")
+    assert "missing data: distance, rating, availability" in result.explanation
+
+
+def test_invalid_rating_and_partial_coordinates_are_reported_as_missing(weighted_job):
+    result = match_jobs(
+        "Electrician",
+        [{"skill_name": "Electrical safety", "evidence_level": "ASSESSED"}],
+        [weighted_job],
+        worker_factors={
+            "latitude": 0.0,
+            "rating": 6.0,
+        },
+    )[0]
+
+    assert result.component_scores["distance"] is None
+    assert result.component_scores["rating"] is None
+    assert "distance" in result.missing_components
+    assert "rating" in result.missing_components
+
+
+def test_safety_critical_failure_hard_excludes_job_and_worker(weighted_job):
+    assert match_jobs(
+        "Electrician",
+        [],
+        [weighted_job],
+        safety_critical_failure=True,
+    ) == ()
+    assert rank_workers_for_job(
+        weighted_job,
+        [
+            {
+                "worker_id": 1,
+                "skills": [],
+                "safety_critical_failure": True,
+            }
+        ],
+    ) == ()
+
+
+def test_worker_ranking_orders_by_final_score_and_worker_id(weighted_job):
+    workers = [
+        {
+            "worker_id": 2,
+            "skills": [{"skill_name": "Electrical safety", "evidence_level": "ASSESSED"}],
+            "rating": 1.0,
+        },
+        {
+            "worker_id": 1,
+            "skills": [{"skill_name": "Electrical safety", "evidence_level": "ASSESSED"}],
+            "rating": 5.0,
+        },
+    ]
+
+    matches = rank_workers_for_job(weighted_job, workers)
+
+    assert [match.worker_id for match in matches] == [1, 2]
 
 
 def test_loaded_demo_dataset_contains_electrician_and_plumber_jobs():

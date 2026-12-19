@@ -16,7 +16,7 @@ export const ASSESSMENT_COPY = {
     introText:
       "Answer the questions selected for your trade. Type each answer or record your voice. The backend evaluates each response and selects the next questions. You can review your answers before final completion.",
     introVoiceInstructions:
-      "Welcome to your skill assessment. Answer six questions about your trade. You can type your answers, or record them in Telugu or English. Hindi answers must be typed. You can review your answers before finishing.",
+      "Welcome to your skill assessment. Answer five questions about your trade. You can type your answers, or record them in Telugu or English. Hindi answers must be typed. You can review your answers before finishing.",
     questionTextInstruction:
       "Type your answer in your own words. You can write in Telugu, Hindi, or English.",
     questionVoiceInstruction:

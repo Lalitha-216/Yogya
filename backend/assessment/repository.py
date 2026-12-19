@@ -312,7 +312,7 @@ class AssessmentRepository:
                     INSERT INTO assessments (
                         worker_id, trade, language, status, current_stage,
                         max_score, safety_flags_json, started_at
-                    ) VALUES (?, ?, ?, 'IN_PROGRESS', 1, 24, '[]', ?)
+                    ) VALUES (?, ?, ?, 'IN_PROGRESS', 1, 20, '[]', ?)
                     """,
                     (worker_id, worker_trade.value, language, _utc_now()),
                 )
@@ -349,8 +349,8 @@ class AssessmentRepository:
         selection_reason = _require_text(selection_reason, "selection_reason")
         if type(stage_number) is not int or stage_number not in (1, 2, 3):
             raise RepositoryValidationError("stage_number must be 1, 2, or 3.")
-        if type(question_order) is not int or question_order not in range(1, 7):
-            raise RepositoryValidationError("question_order must be from 1 through 6.")
+        if type(question_order) is not int or question_order not in range(1, 6):
+            raise RepositoryValidationError("question_order must be from 1 through 5.")
         timestamp = selected_at or _utc_now()
         timestamp = _require_text(timestamp, "selected_at")
 
@@ -450,8 +450,8 @@ class AssessmentRepository:
             reason = _require_text(reason, "selection_reason")
             if type(stage_number) is not int or stage_number not in (1, 2, 3):
                 raise RepositoryValidationError("stage_number must be 1, 2, or 3.")
-            if type(question_order) is not int or question_order not in range(1, 7):
-                raise RepositoryValidationError("question_order must be from 1 through 6.")
+            if type(question_order) is not int or question_order not in range(1, 6):
+                raise RepositoryValidationError("question_order must be from 1 through 5.")
             if question_id in seen_questions:
                 raise DuplicateAssignmentError(
                     f"Question {question_id!r} is assigned more than once."
@@ -955,12 +955,12 @@ class AssessmentRepository:
         score_percentage: float | Decimal,
         safety_flags_json: Mapping[str, Any] | list[Any],
     ) -> AssessmentResult:
-        if type(total_score) is not int or not 0 <= total_score <= 24:
+        if type(total_score) is not int or not 0 <= total_score <= 20:
             raise RepositoryValidationError(
-                "total_score must be an integer from 0 through 24."
+                "total_score must be an integer from 0 through 20."
             )
-        if type(max_score) is not int or max_score != 24:
-            raise RepositoryValidationError("max_score must be 24.")
+        if type(max_score) is not int or max_score != 20:
+            raise RepositoryValidationError("max_score must be 20.")
         if isinstance(score_percentage, Decimal):
             percentage = float(score_percentage)
         elif type(score_percentage) in (int, float):
@@ -1005,9 +1005,9 @@ class AssessmentRepository:
                     "SELECT COUNT(*) FROM assessment_answers WHERE assessment_id = ?",
                     (assessment_id,),
                 ).fetchone()[0]
-                if assignment_count != 6 or answer_count != 6:
+                if assignment_count != 5 or answer_count != 5:
                     raise RepositoryValidationError(
-                        "Assessment completion requires six assignments and six answers."
+                        "Assessment completion requires five assignments and five answers."
                     )
                 stage_counts = connection.execute(
                     """
@@ -1018,13 +1018,9 @@ class AssessmentRepository:
                     """,
                     (assessment_id,),
                 ).fetchall()
-                if (
-                    len(stage_counts) != 3
-                    or any(count != 2 for _, count in stage_counts)
-                    or {stage for stage, _ in stage_counts} != {1, 2, 3}
-                ):
+                if dict(stage_counts) != {1: 2, 2: 2, 3: 1}:
                     raise RepositoryValidationError(
-                        "Assessment must contain exactly two questions in each stage."
+                        "Assessment must contain exactly 2, 2, and 1 questions in stages 1, 2, and 3."
                     )
                 orders = connection.execute(
                     """
@@ -1034,9 +1030,9 @@ class AssessmentRepository:
                     """,
                     (assessment_id,),
                 ).fetchall()
-                if sorted(order[0] for order in orders) != list(range(1, 7)):
+                if sorted(order[0] for order in orders) != list(range(1, 6)):
                     raise RepositoryValidationError(
-                        "Assessment question orders must be exactly 1 through 6."
+                        "Assessment question orders must be exactly 1 through 5."
                     )
                 answer_stage_counts = connection.execute(
                     """
@@ -1047,12 +1043,9 @@ class AssessmentRepository:
                     """,
                     (assessment_id,),
                 ).fetchall()
-                if (
-                    len(answer_stage_counts) != 3
-                    or any(count != 2 for _, count in answer_stage_counts)
-                ):
+                if dict(answer_stage_counts) != {1: 2, 2: 2, 3: 1}:
                     raise RepositoryValidationError(
-                        "Assessment must contain exactly two answers in each stage."
+                        "Assessment must contain exactly 2, 2, and 1 answers in stages 1, 2, and 3."
                     )
                 persisted_scores = connection.execute(
                     """
@@ -1068,7 +1061,7 @@ class AssessmentRepository:
                         "total_score does not match the sum of persisted answer scores."
                     )
                 calculated_percentage = (
-                    Decimal(persisted_total) * Decimal(100) / Decimal(24)
+                    Decimal(persisted_total) * Decimal(100) / Decimal(20)
                 ).quantize(Decimal("0.00"), rounding=ROUND_HALF_UP)
                 if isinstance(score_percentage, Decimal):
                     supplied_percentage = score_percentage
@@ -1091,7 +1084,7 @@ class AssessmentRepository:
                     UPDATE assessments
                     SET status = 'COMPLETED',
                         total_score = ?,
-                        max_score = 24,
+                        max_score = 20,
                         score_percentage = ?,
                         safety_flags_json = ?,
                         completed_at = ?

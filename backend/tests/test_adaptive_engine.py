@@ -71,7 +71,7 @@ def complete_assessment(bank, trade, stage1_scores, stage2_scores):
             [2, 4],
             [4, 4],
             Difficulty.INTERMEDIATE,
-            (("E-F01", "E-F02"), ("E-I01", "E-I02"), ("E-A01", "E-A02")),
+            (("E-F01", "E-F02"), ("E-I01", "E-I02"), ("E-A01",)),
             id="stage1-average-exactly-3-selects-intermediate",
         ),
         pytest.param(
@@ -79,7 +79,7 @@ def complete_assessment(bank, trade, stage1_scores, stage2_scores):
             [2, 2],
             [0, 0],
             Difficulty.FOUNDATIONAL,
-            (("E-F01", "E-F02"), ("E-F03", "E-F04"), ("E-I01", "E-I02")),
+            (("E-F01", "E-F02"), ("E-F03", "E-F04"), ("E-I01",)),
             id="stage1-below-3-reinforces-foundational",
         ),
         pytest.param(
@@ -87,7 +87,7 @@ def complete_assessment(bank, trade, stage1_scores, stage2_scores):
             [4, 4],
             [2, 4],
             Difficulty.INTERMEDIATE,
-            (("E-F01", "E-F02"), ("E-I01", "E-I02"), ("E-A01", "E-A02")),
+            (("E-F01", "E-F02"), ("E-I01", "E-I02"), ("E-A01",)),
             id="stage2-intermediate-average-exactly-3-selects-advanced",
         ),
         pytest.param(
@@ -95,7 +95,7 @@ def complete_assessment(bank, trade, stage1_scores, stage2_scores):
             [4, 4],
             [2, 2],
             Difficulty.INTERMEDIATE,
-            (("E-F01", "E-F02"), ("E-I01", "E-I02"), ("E-I03", "E-I04")),
+            (("E-F01", "E-F02"), ("E-I01", "E-I02"), ("E-I03",)),
             id="stage2-intermediate-below-3-reinforces-intermediate",
         ),
         pytest.param(
@@ -103,7 +103,7 @@ def complete_assessment(bank, trade, stage1_scores, stage2_scores):
             [0, 0],
             [0, 0],
             Difficulty.FOUNDATIONAL,
-            (("E-F01", "E-F02"), ("E-F03", "E-F04"), ("E-I01", "E-I02")),
+            (("E-F01", "E-F02"), ("E-F03", "E-F04"), ("E-I01",)),
             id="stage2-foundational-low-score-still-selects-intermediate",
         ),
         pytest.param(
@@ -111,13 +111,13 @@ def complete_assessment(bank, trade, stage1_scores, stage2_scores):
             [0, 0],
             [4, 4],
             Difficulty.FOUNDATIONAL,
-            (("E-F01", "E-F02"), ("E-F03", "E-F04"), ("E-I01", "E-I02")),
+            (("E-F01", "E-F02"), ("E-F03", "E-F04"), ("E-I01",)),
             id="stage2-foundational-high-score-still-selects-intermediate",
         ),
     ],
 )
 @pytest.mark.parametrize("trade", TRADES)
-def test_adaptive_scenarios_select_exactly_two_unique_questions_per_stage(
+def test_adaptive_scenarios_select_two_two_and_one_unique_questions(
     question_bank,
     trade,
     scenario,
@@ -140,10 +140,10 @@ def test_adaptive_scenarios_select_exactly_two_unique_questions_per_stage(
 
     assert stage2_difficulty == expected_stage2
     assert actual_ids == trade_expected_ids
-    assert all(len(stage_ids) == 2 for stage_ids in actual_ids)
+    assert tuple(map(len, actual_ids)) == (2, 2, 1)
     all_ids = tuple(question_id for stage_ids in actual_ids for question_id in stage_ids)
-    assert len(all_ids) == 6
-    assert len(set(all_ids)) == 6
+    assert len(all_ids) == 5
+    assert len(set(all_ids)) == 5
     assert state.used_question_ids == all_ids
     assert state.stage3_question_ids == actual_ids[2]
 
@@ -486,5 +486,5 @@ def test_returned_questions_have_declared_difficulty(question_bank, trade):
     }
 
     _, stage3_questions = select_stage3(state, question_bank, [0, 4])
-    assert len(stage3_questions) == 2
+    assert len(stage3_questions) == 1
     assert len({question.difficulty for question in stage3_questions}) == 1

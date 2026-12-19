@@ -184,8 +184,8 @@ def _validate_state(
     elif state.stage3_question_ids:
         raise ValueError("Stage 3 cannot be recorded before Stage 2 is complete.")
 
-    if state.stage3_question_ids and len(state.stage3_question_ids) != 2:
-        raise ValueError("Stage 3 question IDs must contain exactly two questions.")
+    if state.stage3_question_ids and len(state.stage3_question_ids) != 1:
+        raise ValueError("Stage 3 question IDs must contain exactly one question.")
     if len(set(state.stage3_question_ids)) != len(state.stage3_question_ids):
         raise ValueError("Stage 3 question IDs must be distinct.")
 
@@ -253,7 +253,7 @@ def _validate_state(
             if question.question_id not in state.used_question_ids[
                 : len(state.stage1_question_ids) + len(state.stage2_question_ids)
             ]
-        )[:2]
+        )[:1]
         if state.stage3_question_ids != expected_stage3_ids:
             raise ValueError("Stage 3 question IDs do not match the deterministic bank selection.")
 
@@ -275,6 +275,21 @@ def _select(
             f"Fewer than two unused {difficulty.value} questions remain."
         )
     return eligible[0], eligible[1]
+
+
+def _select_one(
+    questions: Sequence[Question],
+    used_question_ids: tuple[str, ...],
+    difficulty: Difficulty,
+) -> Question:
+    eligible = [
+        question
+        for question in questions
+        if question.question_id not in used_question_ids
+    ]
+    if not eligible:
+        raise ValueError(f"No unused {difficulty.value} questions remain.")
+    return eligible[0]
 
 
 def start_assessment(
@@ -336,7 +351,7 @@ def select_stage3(
     state: AssessmentState,
     bank: QuestionBank,
     stage2_scores: Sequence[Real],
-) -> tuple[AssessmentState, tuple[Question, Question]]:
+) -> tuple[AssessmentState, tuple[Question, ...]]:
     """Choose Stage 3 using the recorded Stage 2 difficulty and score average."""
     normalized_bank, stage2_difficulty = _validate_state(
         state, bank, require_stage2=True
@@ -351,11 +366,12 @@ def select_stage3(
     else:
         difficulty = Difficulty.INTERMEDIATE
 
-    selected = _select(
+    selected_question = _select_one(
         normalized_bank[difficulty],
         state.used_question_ids,
         difficulty,
     )
+    selected = (selected_question,)
     selected_ids = tuple(question.question_id for question in selected)
     updated_state = AssessmentState(
         trade=_trade(state.trade),

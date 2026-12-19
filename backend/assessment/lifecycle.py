@@ -373,9 +373,9 @@ class AssessmentLifecycle:
             raise LifecycleValidationError(
                 "Assessment Stage 2 must contain either zero or two assignments."
             )
-        if len(stage3) not in (0, 2):
+        if len(stage3) not in (0, 1):
             raise LifecycleValidationError(
-                "Assessment Stage 3 must contain either zero or two assignments."
+                "Assessment Stage 3 must contain either zero or one assignment."
             )
 
         if [item.question_order for item in stage1] != [1, 2]:
@@ -386,9 +386,9 @@ class AssessmentLifecycle:
             raise LifecycleValidationError(
                 "Stage 2 question orders must be 3 and 4."
             )
-        if stage3 and [item.question_order for item in stage3] != [5, 6]:
+        if stage3 and [item.question_order for item in stage3] != [5]:
             raise LifecycleValidationError(
-                "Stage 3 question orders must be 5 and 6."
+                "Stage 3 question order must be 5."
             )
 
         if assessment.current_stage == 1 and (stage2 or stage3):
@@ -491,9 +491,10 @@ class AssessmentLifecycle:
             required_answer_stages = {1}
         for stage in required_answer_stages:
             items = assignments_by_stage[stage]
-            if len(items) != 2:
+            expected_count = 1 if stage == 3 else 2
+            if len(items) != expected_count:
                 raise LifecycleValidationError(
-                    f"Stage {stage} must have exactly two assignments."
+                    f"Stage {stage} must have exactly {expected_count} assignments."
                 )
             for item in items:
                 answer = answers_by_question.get(item.question_id)
@@ -788,11 +789,7 @@ class AssessmentLifecycle:
                 for item in progress.assignments
                 if item.stage_number == 3
             ]
-            if len(stage3) == 1:
-                raise LifecycleValidationError(
-                    "Stage 3 has an invalid partial assignment state."
-                )
-            if len(stage3) > 2:
+            if len(stage3) > 1:
                 raise LifecycleValidationError(
                     "Stage 3 has too many assignments."
                 )
@@ -803,7 +800,7 @@ class AssessmentLifecycle:
             )
             stage2_scores = self._stage_scores(progress, 2)
 
-            if len(stage3) == 2:
+            if len(stage3) == 1:
                 stage2_only = AssessmentState(
                     trade=state.trade,
                     used_question_ids=(
@@ -889,18 +886,18 @@ class AssessmentLifecycle:
             required_answer_stages={1, 2, 3},
         )
         self._verify_persisted_adaptive_assignments(progress, state)
-        if len(progress.assignments) != 6 or len(progress.answers) != 6:
+        if len(progress.assignments) != 5 or len(progress.answers) != 5:
             raise LifecycleValidationError(
-                "Assessment completion requires exactly six assignments and answers."
+                "Assessment completion requires exactly five assignments and answers."
             )
 
         ordered_assignments = sorted(
             progress.assignments,
             key=lambda item: item.question_order,
         )
-        if [item.question_order for item in ordered_assignments] != [1, 2, 3, 4, 5, 6]:
+        if [item.question_order for item in ordered_assignments] != [1, 2, 3, 4, 5]:
             raise LifecycleValidationError(
-                "Assessment question orders must be exactly 1 through 6."
+                "Assessment question orders must be exactly 1 through 5."
             )
         answers_by_question = {
             answer.question_id: answer

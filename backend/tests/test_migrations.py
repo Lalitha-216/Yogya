@@ -377,9 +377,11 @@ def test_init_db_preserves_existing_worker_tables_and_records(tmp_path, monkeypa
             ("assessment_answers",),
             ("assessment_questions",),
             ("assessments",),
+            ("job_postings",),
             ("questions",),
             ("schema_migrations",),
             ("verification_records",),
+            ("worker_matching_factors",),
             ("worker_skills",),
             ("workers",),
         ]
@@ -562,8 +564,153 @@ def test_assessment_schema_migration_creates_four_tables_and_expected_columns(
             row[1]: (row[2], row[3], row[4], row[5])
             for row in connection.execute("PRAGMA table_info(assessments)")
         }
-        assert assessment_columns["max_score"] == ("INTEGER", 1, "24", 0)
+        assert assessment_columns["max_score"] == ("INTEGER", 1, "20", 0)
         assert assessment_columns["score_percentage"][0] == "REAL"
+    finally:
+        connection.close()
+
+
+def test_score_scale_migration_preserves_historical_24_point_assessment(
+    tmp_path,
+):
+    database_path = tmp_path / "historical-assessment.db"
+    connection = open_database(database_path)
+    try:
+        create_legacy_worker_tables(connection)
+        apply_migrations(connection, MIGRATIONS[:5])
+        worker_id = insert_worker(connection)
+        completed_at = "2026-01-02T00:00:00+00:00"
+        assessment_id = connection.execute(
+            """
+            INSERT INTO assessments (
+                worker_id, trade, language, status, current_stage, total_score,
+                max_score, score_percentage, safety_flags_json, started_at,
+                completed_at
+            ) VALUES (?, 'Electrician', 'en', 'COMPLETED', 3, 24, 24, 100.0,
+                      '[]', '2026-01-01T00:00:00+00:00', ?)
+            """,
+            (worker_id, completed_at),
+        ).lastrowid
+        assignments = (
+            ("E01", 1, 1),
+            ("E02", 1, 2),
+            ("E03", 2, 3),
+            ("E04", 2, 4),
+            ("E05", 3, 5),
+            ("E06", 3, 6),
+        )
+        for question_id, stage_number, question_order in assignments:
+            insert_selection(
+                connection,
+                assessment_id,
+                question_id,
+                stage_number=stage_number,
+                question_order=question_order,
+            )
+            insert_answer(
+                connection,
+                assessment_id,
+                question_id,
+                stage_number=stage_number,
+                score=4,
+            )
+        previous_sequences = {
+            "assessments": 50,
+            "assessment_questions": 60,
+            "assessment_answers": 70,
+        }
+        for table_name, sequence in previous_sequences.items():
+            connection.execute(
+                "UPDATE sqlite_sequence SET seq = ? WHERE name = ?",
+                (sequence, table_name),
+            )
+        connection.commit()
+
+        apply_migrations(connection)
+
+        historical = connection.execute(
+            """
+            SELECT status, total_score, max_score, score_percentage, completed_at
+            FROM assessments
+            WHERE id = ?
+            """,
+            (assessment_id,),
+        ).fetchone()
+        assert historical == ("COMPLETED", 24, 24, 100.0, completed_at)
+        assert connection.execute(
+            "SELECT COUNT(*) FROM assessment_questions WHERE assessment_id = ?",
+            (assessment_id,),
+        ).fetchone() == (6,)
+        assert connection.execute(
+            "SELECT COUNT(*) FROM assessment_answers WHERE assessment_id = ?",
+            (assessment_id,),
+        ).fetchone() == (6,)
+        assert {
+            name: sequence
+            for name, sequence in connection.execute(
+                """
+                SELECT name, seq
+                FROM sqlite_sequence
+                WHERE name IN (
+                    'assessments',
+                    'assessment_questions',
+                    'assessment_answers'
+                )
+                """
+            )
+        } == previous_sequences
+
+        new_assessment_id = connection.execute(
+            """
+            INSERT INTO assessments (
+                worker_id, trade, language, status, current_stage,
+                safety_flags_json, started_at
+            ) VALUES (?, 'Electrician', 'en', 'IN_PROGRESS', 1, '[]',
+                      '2026-02-01T00:00:00+00:00')
+            """,
+            (worker_id,),
+        ).lastrowid
+        assert connection.execute(
+            "SELECT max_score FROM assessments WHERE id = ?",
+            (new_assessment_id,),
+        ).fetchone() == (20,)
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    finally:
+        connection.close()
+
+
+def test_score_scale_migration_stops_without_changing_in_progress_assessment(
+    tmp_path,
+):
+    database_path = tmp_path / "active-assessment.db"
+    connection = open_database(database_path)
+    try:
+        create_legacy_worker_tables(connection)
+        apply_migrations(connection, MIGRATIONS[:5])
+        worker_id = insert_worker(connection)
+        assessment_id = insert_assessment(
+            connection,
+            worker_id,
+            status="IN_PROGRESS",
+        )
+        insert_selection(connection, assessment_id)
+        connection.commit()
+
+        with pytest.raises(sqlite3.IntegrityError, match="IN_PROGRESS"):
+            apply_migrations(connection)
+
+        assert connection.execute(
+            "SELECT status, max_score FROM assessments WHERE id = ?",
+            (assessment_id,),
+        ).fetchone() == ("IN_PROGRESS", 24)
+        assert connection.execute(
+            "SELECT COUNT(*) FROM assessment_questions WHERE assessment_id = ?",
+            (assessment_id,),
+        ).fetchone() == (1,)
+        assert connection.execute(
+            "SELECT version FROM schema_migrations ORDER BY version"
+        ).fetchall() == [(1,), (2,), (3,), (4,), (5,)]
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
     finally:
         connection.close()
 
@@ -848,7 +995,7 @@ def test_supabase_user_id_migration_preserves_profiles_and_history(tmp_path):
         }
         connection.commit()
 
-        apply_migrations(connection, MIGRATIONS[4:])
+        apply_migrations(connection, MIGRATIONS[4:5])
 
         profile_after = connection.execute(
             "SELECT id, name, language, location, raw_transcript, trade, "
@@ -926,7 +1073,7 @@ def test_question_seed_migration_inserts_24_questions_with_expected_trade_counts
         assert sum(trade == Trade.PLUMBER.value for _, trade in rows) == 12
         assert {version for version, in connection.execute(
             "SELECT version FROM schema_migrations"
-        )} == {1, 2, 3, 4, 5}
+        )} == {1, 2, 3, 4, 5, 6}
     finally:
         connection.close()
 
@@ -1057,7 +1204,7 @@ def test_matching_existing_question_content_is_skipped(tmp_path, monkeypatch):
         ).fetchone() == row
         assert connection.execute(
             "SELECT version FROM schema_migrations ORDER BY version"
-        ).fetchall() == [(1,), (2,), (3,), (4,), (5,)]
+        ).fetchall() == [(1,), (2,), (3,), (4,), (5,), (6,)]
     finally:
         connection.close()
 
@@ -1098,7 +1245,7 @@ def test_conflicting_question_content_raises_and_rolls_back_seed_transaction(
         ]
         assert connection.execute(
             "SELECT version FROM schema_migrations ORDER BY version"
-        ).fetchall() == [(1,), (3,), (4,), (5,)]
+        ).fetchall() == [(1,), (3,), (4,), (5,), (6,)]
     finally:
         connection.close()
 
@@ -1127,7 +1274,7 @@ def test_invalid_question_data_is_rejected_without_partial_seed(
         assert connection.execute("SELECT COUNT(*) FROM questions").fetchone() == (0,)
         assert connection.execute(
             "SELECT version FROM schema_migrations ORDER BY version"
-        ).fetchall() == [(1,), (3,), (4,), (5,)]
+        ).fetchall() == [(1,), (3,), (4,), (5,), (6,)]
     finally:
         connection.close()
 
@@ -1190,6 +1337,7 @@ def test_questions_check_constraints_reject_invalid_values(
         ("current_stage", 1.5),
         ("total_score", 25),
         ("max_score", 23),
+        ("max_score", 21),
         ("score_percentage", 100.1),
         ("score_percentage", "not-a-number"),
         ("safety_flags_json", "{invalid"),

@@ -49,7 +49,7 @@ def insert_worker(connection, name="Repository Worker"):
     return cursor.lastrowid
 
 
-def setup_six_answer_assessment(repository, worker_id, scores=None):
+def setup_five_answer_assessment(repository, worker_id, scores=None):
     assessment = repository.create_assessment(worker_id, "en")
     assignments = [
         ("E01", 1, 1, "Stage 1"),
@@ -57,10 +57,9 @@ def setup_six_answer_assessment(repository, worker_id, scores=None):
         ("E05", 2, 3, "Stage 2"),
         ("E06", 2, 4, "Stage 2"),
         ("E09", 3, 5, "Stage 3"),
-        ("E10", 3, 6, "Stage 3"),
     ]
     repository.add_question_assignments(assessment.id, assignments)
-    answer_scores = scores or [3, 3, 3, 3, 3, 3]
+    answer_scores = scores or [3, 3, 3, 3, 3]
     for (question_id, stage_number, _, _), score in zip(assignments[:2], answer_scores[:2]):
         repository.insert_answer(
             assessment.id,
@@ -89,7 +88,7 @@ def setup_six_answer_assessment(repository, worker_id, scores=None):
             [],
         )
     repository.advance_assessment_stage(assessment.id, 3)
-    for (question_id, stage_number, _, _), score in zip(assignments[4:], answer_scores[4:]):
+    for (question_id, stage_number, _, _), score in zip(assignments[4:5], answer_scores[4:5]):
         repository.insert_answer(
             assessment.id,
             question_id,
@@ -142,7 +141,7 @@ def test_assessment_creation_persists_expected_state(repository):
     assert assessment.trade == Trade.ELECTRICIAN
     assert assessment.status == "IN_PROGRESS"
     assert assessment.current_stage == 1
-    assert assessment.max_score == 24
+    assert assessment.max_score == 20
     assert assessment.total_score is None
     assert assessment.score_percentage is None
     assert assessment.completed_at is None
@@ -169,7 +168,6 @@ def test_new_assessment_can_start_after_completion(repository):
         ("E03", 2, 3, "Stage 2 selection"),
         ("E04", 2, 4, "Stage 2 selection"),
         ("E05", 3, 5, "Stage 3 selection"),
-        ("E06", 3, 6, "Stage 3 selection"),
     ]
     repository.add_question_assignments(first.id, assignments)
     for question_id, stage_number, _, _ in assignments[:2]:
@@ -216,8 +214,8 @@ def test_new_assessment_can_start_after_completion(repository):
 
     repository.persist_final_result(
         first.id,
-        total_score=18,
-        max_score=24,
+        total_score=15,
+        max_score=20,
         score_percentage=Decimal("75.00"),
         safety_flags_json={"safety_critical": False, "concerns": []},
     )
@@ -298,6 +296,24 @@ def test_duplicate_question_order_is_rejected(repository):
     with pytest.raises(DuplicateAssignmentError):
         repository.add_question_assignment(
             assessment.id, "E02", 1, 1, "Duplicate order"
+        )
+
+
+def test_assignment_order_cannot_exceed_five_questions(repository):
+    with main.db() as connection:
+        worker_id = insert_worker(connection)
+    assessment = repository.create_assessment(worker_id, "en")
+
+    with pytest.raises(
+        RepositoryValidationError,
+        match="question_order must be from 1 through 5",
+    ):
+        repository.add_question_assignment(
+            assessment.id,
+            "E06",
+            3,
+            6,
+            "Out-of-range assignment",
         )
 
 
@@ -518,7 +534,6 @@ def test_final_result_persistence_and_retrieval(repository):
         ("E05", 2, 3, "Stage 2"),
         ("E06", 2, 4, "Stage 2"),
         ("E09", 3, 5, "Stage 3"),
-        ("E10", 3, 6, "Stage 3"),
     ]
     repository.add_question_assignments(assessment.id, assignments)
     for question_id, stage_number, _, _ in assignments[:2]:
@@ -565,8 +580,8 @@ def test_final_result_persistence_and_retrieval(repository):
 
     result = repository.persist_final_result(
         assessment.id,
-        total_score=18,
-        max_score=24,
+        total_score=15,
+        max_score=20,
         score_percentage=Decimal("75.00"),
         safety_flags_json={
             "safety_critical_misconception": False,
@@ -576,8 +591,8 @@ def test_final_result_persistence_and_retrieval(repository):
     retrieved = repository.get_assessment_result(assessment.id)
 
     assert result.status == "COMPLETED"
-    assert result.total_score == 18
-    assert result.maximum_score == 24
+    assert result.total_score == 15
+    assert result.maximum_score == 20
     assert result.score_percentage == 75.0
     assert retrieved == result
 
@@ -585,10 +600,10 @@ def test_final_result_persistence_and_retrieval(repository):
 def test_incorrect_persisted_total_score_is_rejected(repository):
     with main.db() as connection:
         worker_id = insert_worker(connection)
-    assessment = setup_six_answer_assessment(
+    assessment = setup_five_answer_assessment(
         repository,
         worker_id,
-        scores=[3, 3, 3, 3, 3, 3],
+        scores=[3, 3, 3, 3, 3],
     )
 
     with pytest.raises(
@@ -597,8 +612,8 @@ def test_incorrect_persisted_total_score_is_rejected(repository):
     ):
         repository.persist_final_result(
             assessment.id,
-            total_score=17,
-            max_score=24,
+            total_score=14,
+            max_score=20,
             score_percentage=Decimal("75.00"),
             safety_flags_json={"concerns": []},
         )
@@ -607,10 +622,10 @@ def test_incorrect_persisted_total_score_is_rejected(repository):
 def test_incorrect_persisted_percentage_is_rejected(repository):
     with main.db() as connection:
         worker_id = insert_worker(connection)
-    assessment = setup_six_answer_assessment(
+    assessment = setup_five_answer_assessment(
         repository,
         worker_id,
-        scores=[3, 3, 3, 3, 3, 3],
+        scores=[3, 3, 3, 3, 3],
     )
 
     with pytest.raises(
@@ -619,8 +634,8 @@ def test_incorrect_persisted_percentage_is_rejected(repository):
     ):
         repository.persist_final_result(
             assessment.id,
-            total_score=18,
-            max_score=24,
+            total_score=15,
+            max_score=20,
             score_percentage=Decimal("74.99"),
             safety_flags_json={"concerns": []},
         )
@@ -629,22 +644,41 @@ def test_incorrect_persisted_percentage_is_rejected(repository):
 def test_correct_persisted_total_and_percentage_are_accepted(repository):
     with main.db() as connection:
         worker_id = insert_worker(connection)
-    assessment = setup_six_answer_assessment(
+    assessment = setup_five_answer_assessment(
         repository,
         worker_id,
-        scores=[4, 4, 4, 4, 3, 3],
+        scores=[4, 4, 4, 4, 3],
     )
 
     result = repository.persist_final_result(
         assessment.id,
-        total_score=22,
-        max_score=24,
-        score_percentage=Decimal("91.67"),
+        total_score=19,
+        max_score=20,
+        score_percentage=Decimal("95.00"),
         safety_flags_json={"concerns": []},
     )
 
-    assert result.total_score == 22
-    assert result.score_percentage == 91.67
+    assert result.total_score == 19
+    assert result.score_percentage == 95.0
+
+
+def test_new_assessment_rejects_historical_24_point_maximum(repository):
+    with main.db() as connection:
+        worker_id = insert_worker(connection)
+    assessment = setup_five_answer_assessment(
+        repository,
+        worker_id,
+        scores=[3, 3, 3, 3, 3],
+    )
+
+    with pytest.raises(RepositoryValidationError, match="max_score must be 20"):
+        repository.persist_final_result(
+            assessment.id,
+            total_score=15,
+            max_score=24,
+            score_percentage=Decimal("62.50"),
+            safety_flags_json={"concerns": []},
+        )
 
 
 def test_completion_is_rejected_before_stage_three(repository):
@@ -695,7 +729,7 @@ def test_completion_is_rejected_before_stage_three(repository):
         repository.persist_final_result(
             assessment.id,
             total_score=12,
-            max_score=24,
+            max_score=20,
             score_percentage=Decimal("50.00"),
             safety_flags_json={"concerns": []},
         )

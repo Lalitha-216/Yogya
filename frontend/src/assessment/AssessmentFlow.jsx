@@ -12,7 +12,7 @@ const fill = (template, values) =>
 const pickLanguage = (code) => (ASSESSMENT_COPY[code] ? code : "en");
 
 const MAX_TEXT = 500; // characters per typed answer
-const TOTAL_QUESTIONS = 6;
+const TOTAL_QUESTIONS = 5;
 const AUDIO_FILE_EXTENSIONS = {
   "audio/webm": "webm",
   "audio/ogg": "ogg",
